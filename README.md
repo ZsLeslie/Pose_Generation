@@ -1,6 +1,31 @@
 # 三相机位姿生成流程
 
+## 手动标注缺陷
+
+Windows 下双击 `start_annotation.cmd`，也可在装有 Tk 和 Pillow 的 Python 环境运行 `python annotate.py`。
+
+1. 点击“打开图片 / 标注”，选择前相机原图。后续使用深度图定位时，建议选用重建时使用的去畸变照片。
+2. 沿缺陷边缘逐点点击，按 Enter 或点击首点闭合。也可选择“矩形”拖出范围。输入缺陷名称后可继续标注下一个区域。
+3. 滚轮缩放，中键拖动平移。右键撤回一个顶点，Esc 取消绘制。选中右侧区域可拖动顶点、改名或删除。Ctrl+Z 撤销。
+4. 按 Ctrl+S 保存。默认标注文件与图片同目录，例如 `front_1785227794915.jpg.defects.json`。打开原图可自动加载同名标注。使用“另存为”后，可直接打开另存的 JSON 继续编辑。
+
+JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图尺寸。每个 `shapes` 元素包含缺陷名称 `label` 和按边界顺序排列的 `points`。每个顶点为原图像素坐标 `[x, y]`，左上角为 `[0, 0]`，向右、向下为正。矩形也存为四个顶点，首尾自动相连。
+
 使用 `extrinsics/rig_extrinsics.yaml` 中的刚体外参，将 `colmap/sparse` 中每一帧前相机位姿转换为左、中、右相机位姿。中相机记为 `mid`，与 YAML 一致。
+
+## 将缺陷标到激光点云
+
+在项目根目录执行以下命令。程序按 JSON 的 `imagePath` 文件名匹配前相机位姿和同名深度 PNG，运行时无需加载原图。
+
+```powershell
+python map_defects.py front_1785227724090.jpg.defects.json --output outputs/456/defects/run_02
+```
+
+默认读取 `outputs/456/pipeline/sparse_metric` 的相机参数、`outputs/456/pipeline/laser_corrected/laser.ply` 和 `depth/` 下的 16 位深度图。使用其他数据时可指定 `--pipeline`、`--laser` 和 `--depth-dir`。输入应为同一世界坐标系下的米制模型与本项目导出的 ASCII 激光点云。原图和深度图应有相同视野，程序按宽高比例换算坐标。
+
+程序将深度值除以 `--depth-scale`（默认 1000），丢弃零值和孤立的深度异常点。激光点投回原图后，需落在标注多边形内，且沿相机前方的深度与对应像素相差不超过 `--tolerance`（默认 0.10 米）。这个参数控制筛选范围，不能用作定位精度。
+
+每次运行使用新目录。省略 `--output` 时默认写到 `outputs/456/defects/<图像名>/`。用 CloudCompare 打开 `laser_marked.ply` 查看完整点云中的红点，或打开 `defect_laser.ply` 单独查看命中的激光点。`defect_depth.ply` 为深度图还原的蓝色区域。`mapping.json` 记录各个标注的点数、深度差以及激光点在输入 PLY 中从 0 开始的序号。没有匹配时只输出报告和可用的深度点。
 
 ## 主程序
 

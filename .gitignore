@@ -11,6 +11,7 @@ extrinsics/
 distance/
 scan/
 colmap/
+depth/
 
 # 日志
 *.log
@@ -21,3 +22,4 @@ colmap/
 
 # 系统文件
 .DS_Store
+*.json
