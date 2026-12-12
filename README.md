@@ -108,7 +108,7 @@ python main.py --sync-pose-outlier-filter --overwrite
 
 导出元数据记录 `source_frame_count`、`excluded_frame_count`、`excluded_image_names`；`pipeline_report.json` 中的 `pose_outlier_filter` 记录开关状态和实际剔除结果。通用 `generate_poses()` 接口也支持 `exclude_image_names` 参数，用于按源图像名排除整组相机位姿。
 
-雷达局部坐标沿用原脚本：`[r*sin(angle), 0, -r*cos(angle)]`。默认安装外参也沿用原脚本：雷达在前相机坐标中的偏移为 `[-36, 32.258, -442.5] mm`，局部点先绕 X 轴旋转 90° 再加偏移。需要对应当前 rig 时，可提供 OpenCV YAML：
+扫描按 `[r*sin(angle), 0, -r*cos(angle)]` 转为雷达局部坐标。默认安装外参根据 456 数据中验证的方向，将正扫描角映射到前相机左侧，并保留雷达在前相机坐标中的安装偏移 `[-36, 32.258, -442.5] mm`。如需指定安装外参，可使用 OpenCV YAML。下面的矩阵与当前默认值相同。
 
 ```yaml
 %YAML:1.0
@@ -118,9 +118,9 @@ H_front_from_laser: !!opencv-matrix
    rows: 4
    cols: 4
    dt: d
-   data: [ 1., 0., 0., -0.036,
+   data: [ -1., 0., 0., -0.036,
            0., 0., -1., 0.032258,
-           0., 1., 0., -0.4425,
+           0., -1., 0., -0.4425,
            0., 0., 0., 1. ]
 ```
 

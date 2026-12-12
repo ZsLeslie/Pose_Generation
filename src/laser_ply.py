@@ -274,9 +274,14 @@ def load_scans(path):
 def load_laser_extrinsics(path=None):
     """H_front_from_laser maps source-script laser-local coordinates into front."""
     if path is None:
-        matrix = np.array([[1., 0, 0, -0.036], [0, 0, -1, 0.032258],
-                           [0, 1, 0, -0.4425], [0, 0, 0, 1]])
-        return matrix, "supplied laser_ply.py: offset_mm=[-36,32.258,-442.5], Rx(90deg)"
+        # On this rig, positive scan angles point toward the front camera's left.
+        matrix = np.array([
+            [-1., 0, 0, -0.036],
+            [0, 0, -1, 0.032258],
+            [0, -1, 0, -0.4425],
+            [0, 0, 0, 1],
+        ])
+        return matrix, "built-in mounting with horizontal scan direction verified on dataset 456"
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -445,7 +450,7 @@ def stitch_laser_scans(config: LaserConfig) -> LaserResult:
         "settings": {key: str(value) if isinstance(value, Path) else value for key, value in asdict(config).items()},
         "ply_path": str(paths[0]), "poses_path": str(paths[1]),
         "notes": ["Pose outliers are excluded only from laser interpolation; sparse and rig poses are unchanged.",
-                  "Default laser mounting parameters are inherited from the supplied script; verify them for this rig.",
+                  "Verify the laser mounting transform against the rig's installation.",
                   "No per-beam motion compensation is applied within an individual scan."],
     }
     output.mkdir(parents=True, exist_ok=True)
