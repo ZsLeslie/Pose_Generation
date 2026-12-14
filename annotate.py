@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import shutil
 import tempfile
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 
-from PIL import Image, ImageTk
-
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from src.annotations import FORMAT, Region, read_annotation, valid_polygon
 
@@ -19,10 +19,39 @@ INK = "#182c40"
 BLUE = "#1264cf"
 PAPER = "#f4f7fb"
 FONT = "Microsoft YaHei UI"
+OUTLINE = "#29f2c2"
 
 
 def sidecar(image_path):
     return image_path.with_name(image_path.name + ".defects.json")
+
+
+def draw_annotations(image, regions):
+    preview = image.copy()
+    draw = ImageDraw.Draw(preview)
+    size = max(14, round(min(image.size) / 45))
+    width = max(2, round(size / 8))
+    for name in ("msyhbd.ttc", "NotoSansCJK-Regular.ttc", "DejaVuSans.ttf"):
+        try:
+            font = ImageFont.truetype(name, size)
+            break
+        except OSError:
+            continue
+    else:
+        font = ImageFont.load_default()
+
+    for number, region in enumerate(regions, 1):
+        boundary = region.points + region.points[:1]
+        draw.line(boundary, fill=INK, width=width + 2, joint="curve")
+        draw.line(boundary, fill=OUTLINE, width=width, joint="curve")
+        text = f"{number}  {region.label}"
+        x, y = min(region.points, key=lambda point: point[1])
+        stroke = max(1, width // 2)
+        left, top, right, bottom = draw.textbbox((0, 0), text, font=font, stroke_width=stroke)
+        x = max(-left, min(x, image.width - right))
+        y = max(-top, y - bottom - width - 2)
+        draw.text((x, y), text, font=font, fill=OUTLINE, stroke_width=stroke, stroke_fill=INK)
+    return preview
 
 
 def save_regions(path, image_path, size, regions):
@@ -47,6 +76,29 @@ def save_regions(path, image_path, size, regions):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def save_document(path, image_path, image, regions):
+    preview_path = path.with_suffix(".annotated.png")
+    if preview_path.resolve() == image_path.resolve():
+        raise ValueError("标注预览图与原图重名，请另存为其他名称。")
+    with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+        staged = Path(directory) / "preview.png"
+        previous = Path(directory) / "previous.png"
+        draw_annotations(image, regions).save(staged)
+        if preview_path.exists():
+            shutil.copyfile(preview_path, previous)
+        staged.replace(preview_path)
+        try:
+            save_regions(path, image_path, image.size, regions)
+        except (OSError, ValueError, TypeError):
+            # Keep the previous preview paired with its JSON if either write fails.
+            if previous.exists():
+                previous.replace(preview_path)
+            else:
+                preview_path.unlink(missing_ok=True)
+            raise
+    return preview_path
 
 
 def load_document(path):
@@ -212,14 +264,14 @@ class Annotator:
             messagebox.showerror("保存失败", "请选择以 .json 结尾的标注文件。", parent=self.root)
             return False
         try:
-            save_regions(path, self.image_path, self.image.size, self.regions)
-        except OSError as error:
+            preview_path = save_document(path, self.image_path, self.image, self.regions)
+        except (OSError, ValueError) as error:
             messagebox.showerror("保存失败", str(error), parent=self.root)
             return False
         self.annotation = path
         self.saved = self.regions.copy()
         self.refresh()
-        self.status.set(f"已保存 {len(self.regions)} 个区域到 {path}")
+        self.status.set(f"已保存 {len(self.regions)} 个区域和预览图    {path.name}    {preview_path.name}")
         return True
 
     def set_mode(self, mode):
@@ -336,7 +388,7 @@ class Annotator:
         c = self.canvas
         c.delete("region")
         for i, region in enumerate(self.regions):
-            color = "#ffdb54" if i == self.selected else "#29f2c2"
+            color = "#ffdb54" if i == self.selected else OUTLINE
             vertices = [self.screen(pt) for pt in region.points]
             c.create_polygon(vertices, outline=color, width=2, fill="", tags="region")
             x, y = min(vertices, key=lambda p: p[1])
