@@ -24,3 +24,4 @@ depth/
 .DS_Store
 *.json
 *.png
+*.glb
