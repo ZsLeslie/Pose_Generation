@@ -12,6 +12,7 @@ distance/
 scan/
 colmap/
 depth/
+images/
 
 # 日志
 *.log

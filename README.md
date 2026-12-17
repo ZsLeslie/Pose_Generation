@@ -15,13 +15,18 @@ JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图�
 
 ## 将缺陷标到激光点云
 
-在项目根目录执行以下命令。程序按 JSON 的 `imagePath` 文件名匹配前相机位姿和同名深度 PNG，运行时无需加载原图。
+在项目根目录执行以下命令。程序根据标注 JSON 的 `imagePath` 文件名自动选择相机，运行时无需加载原图。
 
 ```powershell
 python map_defects.py front_1785227724090.jpg.defects.json --output outputs/456/defects/run_02
+python map_defects.py left_1785227760700.json --output outputs/456/defects/left_1785227760700
 ```
 
-默认读取 `outputs/456/pipeline/sparse_metric` 的相机参数、`outputs/456/pipeline/laser_corrected/laser.ply` 和 `depth/` 下的 16 位深度图。使用其他数据时可指定 `--pipeline`、`--laser` 和 `--depth-dir`。输入应为同一世界坐标系下的米制模型与本项目导出的 ASCII 激光点云。原图和深度图应有相同视野，程序按宽高比例换算坐标。
+默认在 `outputs/456/pipeline` 下先查找 `laser_corrected/laser.ply`，找不到时使用 `laser/laser.ply`。可通过 `--pipeline` 和 `--laser` 指定其他目录或点云。输入应为同一世界坐标系下的米制位姿与本项目导出的 ASCII 激光点云。
+
+**左相机直接投影**。对 `left_*.jpg` 原图的标注，程序在 `json/poses.json` 中匹配时间差不超过 50 毫秒的唯一最近前相机帧，使用该帧的 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 的内参与畸变系数。可用 `--poses` 和 `--left-intrinsics` 指定其他文件。投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
+
+**前相机深度筛选**。程序从 `sparse_metric` 读取相机参数，按照片名匹配 `depth/` 下的 16 位深度图，可用 `--depth-dir` 修改路径。原图和深度图应有相同视野，程序按宽高比例换算坐标。
 
 程序将深度值除以 `--depth-scale`（默认 1000），丢弃零值和孤立的深度异常点。激光点投回原图后，需落在标注多边形内，且沿相机前方的深度与对应像素相差不超过 `--tolerance`（默认 0.10 米）。这个参数控制筛选范围，不能用作定位精度。
 
