@@ -1,4 +1,4 @@
-"""Map annotated image polygons to measured laser points using OpenMVS Z depth."""
+"""Map front polygons with OpenMVS depth or project directly into raw left images."""
 
 import argparse
 import json
@@ -13,6 +13,8 @@ from matplotlib.path import Path as Polygon
 from src import PROJECT_ROOT
 from src.annotations import read_annotation
 from src.colmap_io import read_exact, read_front_poses
+from src.geometry import validate_transform
+from src.laser_ply import timestamp_from_name
 from src.pointcloud import write_ply
 
 
@@ -38,6 +40,62 @@ def load_camera(model, image_name, image_size):
                     raise ValueError(f"标注尺寸 {image_size} 与模型尺寸 {(width, height)} 不一致。")
                 return pose, np.array([fx, fy]), np.array([cx, cy])
     raise ValueError(f"缺少相机 {pose.camera_id} 的内参。")
+
+
+def load_left_camera(poses_path, intrinsics_path, image_name, image_size):
+    document = json.loads(poses_path.read_text(encoding="utf-8-sig"))
+    if document["metadata"]["length_unit"] != "m":
+        raise ValueError("左相机位姿必须使用米制坐标。")
+    frames = document["frames"]
+    if not frames:
+        raise ValueError("位姿文件中没有可用的相机帧。")
+    timestamp = timestamp_from_name(image_name)
+    offsets = [round(abs(timestamp_from_name(f["front_image_name"]) - timestamp) * 1000, 3)
+               for f in frames]
+    delta_ms = min(offsets)
+    if delta_ms > 50 or offsets.count(delta_ms) != 1:
+        raise ValueError(f"{image_name} 在 50 毫秒内没有唯一的最近位姿，最小时间差 {delta_ms} ms。")
+    frame = frames[offsets.index(delta_ms)]
+    transform = validate_transform(frame["poses"]["left"]["camera_from_world"], "left.camera_from_world")
+
+    if not intrinsics_path.is_file():
+        raise FileNotFoundError(intrinsics_path)
+    storage = cv2.FileStorage(str(intrinsics_path), cv2.FILE_STORAGE_READ)
+    try:
+        size = tuple(int(storage.getNode(key).real()) for key in ("image_width", "image_height"))
+        matrix = storage.getNode("camera_matrix").mat()
+        distortion = storage.getNode("distortion_coefficients").mat()
+    finally:
+        storage.release()
+    if size != image_size:
+        raise ValueError(f"标注尺寸 {image_size} 与左相机标定尺寸 {size} 不一致。")
+    if matrix is None or matrix.shape != (3, 3) or distortion is None:
+        raise ValueError("左相机标定文件缺少有效的相机矩阵或畸变参数。")
+    return transform, matrix, distortion, frame["front_image_name"], delta_ms
+
+
+def map_left_regions(regions, laser, image_size, transform, matrix, distortion):
+    camera = laser @ transform[:3, :3].T + transform[:3, 3]
+    ids = np.flatnonzero(camera[:, 2] > 0)
+    xy = np.empty((0, 2))
+    if len(ids):
+        # OpenCV uses the same zero-based pixel centers as annotate.py.
+        projected, _ = cv2.projectPoints(camera[ids], np.zeros(3), np.zeros(3), matrix, distortion)
+        xy = projected.reshape(-1, 2)
+        in_frame = ((xy >= 0) & (xy < image_size)).all(axis=1)
+        ids, xy = ids[in_frame], xy[in_frame]
+    selected = np.zeros(len(ids), dtype=bool)
+    results = []
+    for region in regions:
+        inside = Polygon(region.points).contains_points(xy)
+        selected |= inside
+        results.append({
+            "label": region.label, "depth_point_count": 0,
+            "projected_laser_count": int(inside.sum()), "matched_laser_count": int(inside.sum()),
+            "laser_vertex_indices_zero_based": ids[inside].tolist(),
+            "median_abs_depth_difference_m": None,
+        })
+    return ids[selected], results
 
 
 def load_laser(path):
@@ -130,27 +188,44 @@ def map_regions(regions, depth, camera, image_size, laser, tolerance):
 
 
 def run(args):
-    if not np.isfinite([args.depth_scale, args.tolerance]).all() or min(args.depth_scale, args.tolerance) <= 0:
-        raise ValueError("深度缩放系数和允许的深度差必须是正数。")
     reference, size, regions = read_annotation(args.annotation)
     if not regions:
         raise ValueError("请先在图片上标注至少一个缺陷。")
-    model = args.pipeline / "sparse_metric"
-    laser_path = args.laser or args.pipeline / "laser_corrected" / "laser.ply"
-    depth_path = args.depth_dir / (reference.stem + ".png")
+    corrected = args.pipeline / "laser_corrected" / "laser.ply"
+    laser_path = args.laser or (corrected if corrected.is_file() else args.pipeline / "laser" / "laser.ply")
     output = args.output or args.pipeline.parent / "defects" / reference.stem
     if output.exists():
         raise FileExistsError(f"输出目录已存在，请用 --output 指定新目录：{output}")
-    camera = load_camera(model, reference.name, size)
-    depth = load_depth(depth_path, args.depth_scale)
     points, colors = load_laser(laser_path)
-    indices, world, results = map_regions(regions, depth, camera, size, points, args.tolerance)
+    if reference.name.lower().startswith("left_"):
+        transform, matrix, distortion, front_name, delta_ms = load_left_camera(
+            args.poses, args.left_intrinsics, reference.name, size)
+        indices, results = map_left_regions(regions, points, size, transform, matrix, distortion)
+        world = np.empty((0, 3))
+        details = {
+            "camera": "left", "method": "direct_projection",
+            "poses": str(args.poses.resolve()), "intrinsics": str(args.left_intrinsics.resolve()),
+            "matched_front_image": front_name, "time_difference_ms": delta_ms,
+            "depth": None, "depth_size": None, "depth_scale": None, "depth_tolerance_m": None,
+        }
+        print(f"Left camera: {front_name} ({delta_ms:g} ms), direct projection without occlusion filtering.")
+    else:
+        if not np.isfinite([args.depth_scale, args.tolerance]).all() or min(args.depth_scale, args.tolerance) <= 0:
+            raise ValueError("深度缩放系数和允许的深度差必须是正数。")
+        model = args.pipeline / "sparse_metric"
+        depth_path = args.depth_dir / (reference.stem + ".png")
+        camera = load_camera(model, reference.name, size)
+        depth = load_depth(depth_path, args.depth_scale)
+        indices, world, results = map_regions(regions, depth, camera, size, points, args.tolerance)
+        details = {
+            "camera": "front", "method": "depth_consistency", "model": str(model.resolve()),
+            "depth": str(depth_path.resolve()), "depth_scale": args.depth_scale,
+            "depth_size": depth.shape[::-1], "depth_tolerance_m": args.tolerance,
+        }
     report = {
         "image": reference.name, "annotation": str(args.annotation.resolve()),
-        "model": str(model.resolve()), "laser": str(laser_path.resolve()),
-        "depth": str(depth_path.resolve()), "depth_scale": args.depth_scale,
-        "image_size": size, "depth_size": depth.shape[::-1],
-        "depth_tolerance_m": args.tolerance, "laser_point_count": len(points),
+        "laser": str(laser_path.resolve()), "image_size": size, "laser_point_count": len(points),
+        **details,
         "matched_laser_count": len(indices), "depth_point_count": len(world),
         "regions": results,
     }
@@ -170,14 +245,18 @@ def run(args):
         staged.rename(output)
     print(f"{len(world)} depth samples, {len(indices)} matched laser points. Output: {output}")
     if not len(indices):
-        print("No laser points matched. Check depth validity, registration and laser coverage.")
+        print("No laser points matched. Check camera alignment and laser coverage.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("annotation", type=Path, help="Annotation JSON saved by annotate.py")
     parser.add_argument("--pipeline", type=Path, default=PROJECT_ROOT / "outputs/456/pipeline")
-    parser.add_argument("--laser", type=Path, help="Defaults to <pipeline>/laser_corrected/laser.ply")
+    parser.add_argument("--laser", type=Path, help="Defaults to laser_corrected/laser.ply, then laser/laser.ply")
+    parser.add_argument("--poses", type=Path, default=PROJECT_ROOT / "json/poses.json",
+                        help="Rig poses for left_ images")
+    parser.add_argument("--left-intrinsics", type=Path, default=PROJECT_ROOT / "extrinsics/left_camera_intrinsic.yaml",
+                        help="OpenCV calibration YAML for raw left images")
     parser.add_argument("--depth-dir", type=Path, default=PROJECT_ROOT / "depth")
     parser.add_argument("--depth-scale", type=float, default=1000.0)
     parser.add_argument("--tolerance", type=float, default=0.10, help="Maximum camera Z difference in meters")
