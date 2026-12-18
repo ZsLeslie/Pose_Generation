@@ -24,7 +24,9 @@ python map_defects.py left_1785227760700.json --output outputs/456/defects/left_
 
 默认在 `outputs/456/pipeline` 下先查找 `laser_corrected/laser.ply`，找不到时使用 `laser/laser.ply`。可通过 `--pipeline` 和 `--laser` 指定其他目录或点云。输入应为同一世界坐标系下的米制位姿与本项目导出的 ASCII 激光点云。
 
-**左相机直接投影**。对 `left_*.jpg` 原图的标注，程序在 `json/poses.json` 中匹配时间差不超过 50 毫秒的唯一最近前相机帧，使用该帧的 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 的内参与畸变系数。可用 `--poses` 和 `--left-intrinsics` 指定其他文件。投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
+**左相机直接投影**。直接在 `images/left_*.jpg` 原图上标注。左相机标定时对原图做过水平翻转，因此程序在计算镜头畸变后用 `x = 图像宽度 - 1 - x` 把投影点换回原图坐标，再判断是否落入多边形。已有原图标注可直接复用。
+
+程序在 `json/poses.json` 中匹配时间差不超过 50 毫秒的唯一最近前相机帧，使用该帧的 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 的内参与畸变系数。可用 `--poses` 和 `--left-intrinsics` 指定其他文件。投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
 
 **前相机深度筛选**。程序从 `sparse_metric` 读取相机参数，按照片名匹配 `depth/` 下的 16 位深度图，可用 `--depth-dir` 修改路径。原图和深度图应有相同视野，程序按宽高比例换算坐标。
 

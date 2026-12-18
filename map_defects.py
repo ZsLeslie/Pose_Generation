@@ -82,6 +82,9 @@ def map_left_regions(regions, laser, image_size, transform, matrix, distortion):
         # OpenCV uses the same zero-based pixel centers as annotate.py.
         projected, _ = cv2.projectPoints(camera[ids], np.zeros(3), np.zeros(3), matrix, distortion)
         xy = projected.reshape(-1, 2)
+        # Calibration flips the raw left image horizontally (FLIP_LEFT).
+        # Return the distorted pixel to the original image used by annotate.py.
+        xy[:, 0] = image_size[0] - 1 - xy[:, 0]
         in_frame = ((xy >= 0) & (xy < image_size)).all(axis=1)
         ids, xy = ids[in_frame], xy[in_frame]
     selected = np.zeros(len(ids), dtype=bool)
@@ -203,12 +206,12 @@ def run(args):
         indices, results = map_left_regions(regions, points, size, transform, matrix, distortion)
         world = np.empty((0, 3))
         details = {
-            "camera": "left", "method": "direct_projection",
+            "camera": "left", "method": "direct_projection", "horizontal_flip": True,
             "poses": str(args.poses.resolve()), "intrinsics": str(args.left_intrinsics.resolve()),
             "matched_front_image": front_name, "time_difference_ms": delta_ms,
             "depth": None, "depth_size": None, "depth_scale": None, "depth_tolerance_m": None,
         }
-        print(f"Left camera: {front_name} ({delta_ms:g} ms), direct projection without occlusion filtering.")
+        print(f"Left camera: {front_name} ({delta_ms:g} ms), mirrored horizontal pixels, no occlusion filtering.")
     else:
         if not np.isfinite([args.depth_scale, args.tolerance]).all() or min(args.depth_scale, args.tolerance) <= 0:
             raise ValueError("深度缩放系数和允许的深度差必须是正数。")
