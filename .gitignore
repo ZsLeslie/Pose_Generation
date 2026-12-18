@@ -13,6 +13,7 @@ scan/
 colmap/
 depth/
 images/
+right_images/
 
 # 日志
 *.log

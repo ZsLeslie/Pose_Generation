@@ -4,7 +4,7 @@
 
 Windows 下双击 `start_annotation.cmd`，也可在装有 Tk 和 Pillow 的 Python 环境运行 `python annotate.py`。
 
-1. 点击“打开图片 / 标注”，选择前相机原图。后续使用深度图定位时，建议选用重建时使用的去畸变照片。
+1. 点击“打开图片 / 标注”，选择前相机或左右侧相机原图。后续使用深度图定位时，建议选用重建时使用的去畸变照片。
 2. 沿缺陷边缘逐点点击，按 Enter 或点击首点闭合。也可选择“矩形”拖出范围。输入缺陷名称后可继续标注下一个区域。
 3. 滚轮缩放，中键拖动平移。右键撤回一个顶点，Esc 取消绘制。选中右侧区域可拖动顶点、改名或删除。Ctrl+Z 撤销。
 4. 按 Ctrl+S 同时保存标注数据和带轮廓、编号、名称的原分辨率预览图。例如 `front_1785227794915.jpg.defects.json` 和 `front_1785227794915.jpg.defects.annotated.png` 默认保存到原图目录。打开原图可自动加载同名标注。使用“另存为”时，预览图随 JSON 一起保存到指定目录，可直接打开另存的 JSON 继续编辑。
@@ -20,13 +20,19 @@ JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图�
 ```powershell
 python map_defects.py front_1785227724090.jpg.defects.json --output outputs/456/defects/run_02
 python map_defects.py left_1785227760700.json --output outputs/456/defects/left_1785227760700
+python map_defects.py right_images/right_1785227493506.jpg.defects.json
 ```
 
 默认在 `outputs/456/pipeline` 下先查找 `laser_corrected/laser.ply`，找不到时使用 `laser/laser.ply`。可通过 `--pipeline` 和 `--laser` 指定其他目录或点云。输入应为同一世界坐标系下的米制位姿与本项目导出的 ASCII 激光点云。
 
-**左相机直接投影**。直接在 `images/left_*.jpg` 原图上标注。左相机标定时对原图做过水平翻转，因此程序在计算镜头畸变后用 `x = 图像宽度 - 1 - x` 把投影点换回原图坐标，再判断是否落入多边形。已有原图标注可直接复用。
+**左右侧相机直接投影**。请在未经翻转的原图上标注。`src/side_camera.py` 按时间戳匹配 50 毫秒内唯一最近的前相机帧，再读取该帧对应侧的 `camera_from_world`。左右相机标定时均做过水平翻转，因此程序在计算镜头畸变后用 `x = 图像宽度 - 1 - x` 将投影点换回原图坐标。
 
-程序在 `json/poses.json` 中匹配时间差不超过 50 毫秒的唯一最近前相机帧，使用该帧的 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 的内参与畸变系数。可用 `--poses` 和 `--left-intrinsics` 指定其他文件。投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
+| 原图 | 位姿文件及参数 | 内参文件及参数 |
+| --- | --- | --- |
+| `images/left_*.jpg` | `json/poses.json` (`--poses`) | `extrinsics/left_camera_intrinsic.yaml` (`--left-intrinsics`) |
+| `right_images/right_*.jpg` | `json/right/poses.json` (`--right-poses`) | `extrinsics/right_camera_intrinsic.yaml` (`--right-intrinsics`) |
+
+投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
 
 **前相机深度筛选**。程序从 `sparse_metric` 读取相机参数，按照片名匹配 `depth/` 下的 16 位深度图，可用 `--depth-dir` 修改路径。原图和深度图应有相同视野，程序按宽高比例换算坐标。
 
