@@ -1,4 +1,4 @@
-"""Map front polygons with OpenMVS depth or project directly into raw left and right images."""
+"""Map front polygons with OpenMVS depth or project directly into undistorted left and right images."""
 
 import argparse
 import json
@@ -196,11 +196,11 @@ def main():
     parser.add_argument("--poses", type=Path, default=PROJECT_ROOT / "json/poses.json",
                         help="Rig poses for left_ images")
     parser.add_argument("--left-intrinsics", type=Path, default=PROJECT_ROOT / "extrinsics/left_camera_intrinsic.yaml",
-                        help="OpenCV calibration YAML for raw left and right images")
+                        help="OpenCV calibration YAML for undistorted left images")
     parser.add_argument("--right-poses", type=Path, default=PROJECT_ROOT / "json/right/poses.json",
                         help="Rig poses for right_ images")
     parser.add_argument("--right-intrinsics", type=Path, default=PROJECT_ROOT / "extrinsics/right_camera_intrinsic.yaml",
-                        help="OpenCV calibration YAML for raw right images")
+                        help="OpenCV calibration YAML for undistorted right images")
     parser.add_argument("--depth-dir", type=Path, default=PROJECT_ROOT / "depth")
     parser.add_argument("--depth-scale", type=float, default=1000.0)
     parser.add_argument("--tolerance", type=float, default=0.10, help="Maximum camera Z difference in meters")

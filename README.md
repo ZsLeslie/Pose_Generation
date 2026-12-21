@@ -25,7 +25,7 @@ python map_defects.py right_images/right_1785227493506.jpg.defects.json
 
 默认在 `outputs/456/pipeline` 下先查找 `laser_corrected/laser.ply`，找不到时使用 `laser/laser.ply`。可通过 `--pipeline` 和 `--laser` 指定其他目录或点云。输入应为同一世界坐标系下的米制位姿与本项目导出的 ASCII 激光点云。
 
-**左右侧相机直接投影**。请在未经翻转的原图上标注。`src/side_camera.py` 按时间戳匹配 50 毫秒内唯一最近的前相机帧，再读取该帧对应侧的 `camera_from_world`。左右相机标定时均做过水平翻转，因此程序在计算镜头畸变后用 `x = 图像宽度 - 1 - x` 将投影点换回原图坐标。
+**左右侧相机直接投影**。请在已去畸变、保留采集时镜像方向的图像上标注。`src/side_camera.py` 按时间戳匹配 50 毫秒内唯一最近的前相机帧，再读取该帧对应侧的 `camera_from_world`。左右相机标定时均做过水平翻转，因此程序在针孔投影后用 `x = 图像宽度 - 1 - x` 将投影点换回标注坐标。投影时忽略 YAML 中的畸变系数。如果去畸变时使用了新内参、裁剪或缩放，请在 YAML 中提供相应的 `camera_matrix` 和图像尺寸。
 
 | 原图 | 位姿文件及参数 | 内参文件及参数 |
 | --- | --- | --- |
