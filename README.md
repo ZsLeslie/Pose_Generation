@@ -40,6 +40,16 @@ python map_defects.py right_images/right_1785227493506.jpg.defects.json
 
 每次运行使用新目录。省略 `--output` 时默认写到 `outputs/456/defects/<图像名>/`。用 CloudCompare 打开 `laser_marked.ply` 查看完整点云中的红点，或打开 `defect_laser.ply` 单独查看命中的激光点。`defect_depth.ply` 为深度图还原的蓝色区域。`mapping.json` 记录各个标注的点数、深度差以及激光点在输入 PLY 中从 0 开始的序号。没有匹配时只输出报告和可用的深度点。
 
+## 将缺陷点云投影到已标注的左图
+
+```powershell
+python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --output outputs/456/left_projection
+```
+
+程序读取 `images/*.defects.json`，按 `imagePath` 选择已有多边形标注的 `left_*` 原图。每张左图按自己的时间戳匹配 `json/poses.json` 中的左相机位姿。点云应与位姿共用米制世界坐标系，图像应符合上文侧相机的去畸变和镜像约定。可用 `--images`、`--poses` 和 `--left-intrinsics` 修改输入路径。
+
+请指定尚不存在的输出目录。每张 PNG 用绿色勾勒标注，用红点显示画面内的投影，包括多边形外的点。`projection.json` 记录匹配帧、时间差、画面内点数、标注内去重点数及各投影点的像素坐标和输入 PLY 序号（从 0 开始）。程序不判断遮挡，标注内点数占画面内点数的比例不能直接衡量标定精度。
+
 ## 主程序
 
 推荐入口为项目根目录的 `main.py`，按以下顺序调用项目模块：

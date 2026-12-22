@@ -41,7 +41,13 @@ def _load_camera(side, poses_path, intrinsics_path, image_name, image_size):
     return transform, matrix, frame["front_image_name"], delta_ms
 
 
-def _project_regions(regions, laser, image_size, transform, matrix):
+def project_side_points(image_name, image_size, laser, *, poses_path, intrinsics_path):
+    """Return original vertex indices, in-frame pixel coordinates and pose metadata."""
+    side = image_name.lower().partition("_")[0]
+    if side not in ("left", "right"):
+        raise ValueError(f"不是侧相机图像：{image_name}")
+    transform, matrix, front_name, delta_ms = _load_camera(
+        side, poses_path, intrinsics_path, image_name, image_size)
     camera = laser @ transform[:3, :3].T + transform[:3, 3]
     ids = np.flatnonzero(camera[:, 2] > 0)
     xy = np.empty((0, 2))
@@ -53,6 +59,17 @@ def _project_regions(regions, laser, image_size, transform, matrix):
         xy[:, 0] = image_size[0] - 1 - xy[:, 0]
         in_frame = ((xy >= 0) & (xy < image_size)).all(axis=1)
         ids, xy = ids[in_frame], xy[in_frame]
+    details = {
+        "camera": side, "method": "direct_projection", "horizontal_flip": True,
+        "projection_model": "pinhole",
+        "poses": str(poses_path.resolve()), "intrinsics": str(intrinsics_path.resolve()),
+        "matched_front_image": front_name, "time_difference_ms": delta_ms,
+    }
+    return ids, xy, details
+
+
+def match_side_regions(regions, ids, xy):
+    """Select each projected vertex once, even when polygons overlap."""
     selected = np.zeros(len(ids), dtype=bool)
     results = []
     for region in regions:
@@ -69,17 +86,8 @@ def _project_regions(regions, laser, image_size, transform, matrix):
 
 def map_side_regions(image_name, image_size, regions, laser, *, poses_path, intrinsics_path):
     """Return laser indices, per-region matches and projection metadata."""
-    side = image_name.lower().partition("_")[0]
-    if side not in ("left", "right"):
-        raise ValueError(f"不是侧相机图像：{image_name}")
-    transform, matrix, front_name, delta_ms = _load_camera(
-        side, poses_path, intrinsics_path, image_name, image_size)
-    indices, results = _project_regions(regions, laser, image_size, transform, matrix)
-    details = {
-        "camera": side, "method": "direct_projection", "horizontal_flip": True,
-        "projection_model": "pinhole",
-        "poses": str(poses_path.resolve()), "intrinsics": str(intrinsics_path.resolve()),
-        "matched_front_image": front_name, "time_difference_ms": delta_ms,
-        "depth": None, "depth_size": None, "depth_scale": None, "depth_tolerance_m": None,
-    }
+    ids, xy, details = project_side_points(
+        image_name, image_size, laser, poses_path=poses_path, intrinsics_path=intrinsics_path)
+    indices, results = match_side_regions(regions, ids, xy)
+    details.update(depth=None, depth_size=None, depth_scale=None, depth_tolerance_m=None)
     return indices, results, details
