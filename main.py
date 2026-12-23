@@ -31,6 +31,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scan", type=Path, default=defaults.scan_file,
                         help="LaserScan JSON Lines file; default: scan/scan.json")
     parser.add_argument("--skip-laser", action="store_true", help="Run camera alignment and rig poses only")
+    parser.add_argument("--sparse-alignment", action=argparse.BooleanOptionalAction,
+                        default=defaults.sparse_alignment,
+                        help="Refine laser extrinsics and range offset using COLMAP points (default: enabled)")
     parser.add_argument("--laser-extrinsics", type=Path,
                         help="Optional OpenCV YAML containing H_front_from_laser and translation_unit: m")
     parser.add_argument("--laser-distance-step", type=float, default=defaults.laser_distance_step_m,
@@ -53,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
         front_camera_id=args.front_camera_id, overwrite=args.overwrite,
         scan_file=None if args.skip_laser else args.scan, laser_extrinsics_file=args.laser_extrinsics,
         laser_distance_step_m=args.laser_distance_step,
+        sparse_alignment=args.sparse_alignment,
         laser_filter_pose_outliers=not args.keep_laser_pose_outliers,
         sync_pose_outlier_filter=args.sync_pose_outlier_filter,
     )

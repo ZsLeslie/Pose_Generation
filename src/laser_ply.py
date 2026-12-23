@@ -29,6 +29,7 @@ from src.colmap_io import read_front_poses
 from src.distance_io import EXCEL_DISTANCE_SUFFIXES, IMAGE_NAME_HEADERS, iter_excel_distance_rows, read_distances
 from src.geometry import invert_pose, validate_transform
 from src.pointcloud import radius_outlier_filter, statistical_outlier_filter, voxel_downsample, write_ply
+from src.sparse_laser_alignment import align_to_sparse
 
 
 LOGGER = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class LaserConfig:
     ror_radius_m: float = 0.0
     ror_min_neighbors: int = 2
     overwrite: bool = False
+    sparse_alignment: bool = True
 
 
 @dataclass(frozen=True)
@@ -424,6 +426,9 @@ def stitch_laser_scans(config: LaserConfig) -> LaserResult:
     scans = load_scans(config.scan_file)
     front_from_laser, extrinsics_source = load_laser_extrinsics(config.extrinsics_file)
     points, colors, poses, selected_count = generate_laser_points(anchors, scans, front_from_laser, config)
+    if config.sparse_alignment:
+        points, front_from_laser, alignment = align_to_sparse(
+            config.metric_model, points, poses, front_from_laser)
     raw_count = len(points)
     points, colors = voxel_downsample(points, colors, config.voxel_size_m)
     points, colors = statistical_outlier_filter(points, colors, config.sor_neighbors, config.sor_std_ratio)
@@ -453,6 +458,10 @@ def stitch_laser_scans(config: LaserConfig) -> LaserResult:
                   "Verify the laser mounting transform against the rig's installation.",
                   "No per-beam motion compensation is applied within an individual scan."],
     }
+    if config.sparse_alignment:
+        report["sparse_alignment"] = alignment
+        report["laser_local_definition"] = "r = range + sparse_alignment.range_offset_m; [r*sin(angle), 0, -r*cos(angle)]"
+        report["laser_extrinsics_source"] = f"COLMAP point-to-plane refinement of {extrinsics_source}"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="laser_build_", dir=output) as temporary:
         staged = Path(temporary)
@@ -482,6 +491,9 @@ def main(argv=None):
     parser.add_argument("--front-frame", choices=("work", "capture"), default="work",
                         help="Front optical frame in which the laser mounting extrinsics are expressed")
     parser.add_argument("--keep-pose-outliers", action="store_true")
+    parser.add_argument("--sparse-alignment", action=argparse.BooleanOptionalAction,
+                        default=LaserConfig.sparse_alignment,
+                        help="Refine laser extrinsics and range offset using COLMAP points (default: enabled)")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
@@ -491,6 +503,7 @@ def main(argv=None):
             extrinsics_file=args.laser_extrinsics, distance_step_m=args.distance_step,
             front_name_pattern=args.front_name_pattern, front_camera_id=args.front_camera_id,
             front_frame=args.front_frame,
+            sparse_alignment=args.sparse_alignment,
             filter_pose_outliers=not args.keep_pose_outliers, overwrite=args.overwrite,
         ))
     except (OSError, ValueError, RuntimeError, cv2.error) as error:

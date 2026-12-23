@@ -73,7 +73,7 @@ python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --out
 推荐入口为项目根目录的 `main.py`，按以下顺序调用项目模块：
 
 1. 通过 `transformZ.align_model()`，根据距离文件恢复整个 sparse 模型的米制尺度，并以参考前相机的光学坐标系定义新世界坐标系。
-2. 从米制模型读取前相机位姿，通过 `laser_ply.stitch_laser_scans()` 拼接 `scan/scan.json` 的雷达点云。
+2. 从米制模型读取前相机位姿，拼接 `scan/scan.json` 的雷达点云，默认使用 COLMAP 稀疏点联合优化雷达外参和测距偏置。
 3. 调用 `generate_poses()` 计算左、中、右相机位姿，输出四相机的 JSON 和 CSV。
 
 需要 Python 3.10+、`requirements.txt` 中的依赖，以及运行环境中的 COLMAP 命令行程序。导入项目模块不会执行 COLMAP；只有调用主流程或独立对齐程序时才检查该程序是否可用。
@@ -83,7 +83,7 @@ python -m pip install -r requirements.txt
 python main.py --input colmap/sparse --distance distance.xlsx --extrinsics extrinsics/rig_extrinsics.yaml --output outputs/pipeline
 ```
 
-默认读取 `scan/scan.json`；可以用 `--scan` 更换扫描文件，或传入 `--skip-laser` 仅执行原有的尺度恢复和三相机位姿流程。
+默认模型目录为 `colmap/sparse`。如果该目录下没有 `images.bin` 或 `images.txt`，程序会查找 `colmap/sparse/0` 中的模型。默认读取 `scan/scan.json`，可用 `--scan` 更换扫描文件。使用 `--no-sparse-alignment` 可保留固定外参拼接，使用 `--skip-laser` 可跳过整个雷达阶段。
 
 COLMAP 未加入 PATH 时，通过 `--colmap-bin "C:\path\to\colmap.exe"` 指定程序路径。可以通过 `--reference-image front_1785227493507.jpg` 指定参考帧；不指定时，选择按图像名自然排序的第一个已注册前相机。参考帧必须属于 `--front-name-pattern` 和 `--front-camera-id` 筛选后的前相机集合。
 
@@ -152,7 +152,9 @@ print(result.poses_csv)
 
 项目内的 `src/laser_ply.py` 根据提供的同名脚本集成，保留里程插值、旋转 SLERP、MAD 位姿异常检测、强度灰度颜色和激光极坐标转换。读取模型使用项目已有的 BIN/TXT 解析器；不需要安装 `pycolmap` 或 `pandas`，新增依赖为 `scipy`。
 
-它直接加载 `sparse_metric` 中已恢复尺度的前相机位姿，不执行原脚本中的再次缩放、平面拟合校正、`M_AXIS` 轴转换或坐标原点平移。雷达点云、米制 sparse 点云和相机位姿因此共用同一世界坐标系。
+`main.py` 和 `src/laser_ply.py` 默认启用 `--sparse-alignment`。初始拼接后、滤波前，程序从米制模型的 `points3D.bin` 或 `points3D.txt` 读取稀疏点，按点到平面的距离联合优化雷达外参和统一测距偏置。相机位姿和模型尺度保持不变。优化结果仍写入原定的 `laser.ply` 和 `laser_poses.json`，`laser_report.json` 中的 `sparse_alignment` 记录修正参数及优化前后的距离统计。
+
+缺少稀疏点或有效约束不足时，程序会报错。两个命令均可添加 `--no-sparse-alignment` 关闭优化。Python 接口对应 `PipelineConfig(sparse_alignment=False)` 和 `LaserConfig(..., sparse_alignment=False)`。
 
 扫描文件采用 JSON Lines：每行一个包含 `timestamp`、`distance`、`angle_min`、`angle_increment`、`ranges` 等字段的扫描记录；`intensities` 可选。距离与量程单位均为米，角度单位为弧度。空值、非有限量程及超出配置范围或雷达自身量程限制的点会被过滤。
 

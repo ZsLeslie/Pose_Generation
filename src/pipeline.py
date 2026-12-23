@@ -30,6 +30,7 @@ class PipelineConfig:
     laser_distance_step_m: float = 0.01
     laser_filter_pose_outliers: bool = True
     sync_pose_outlier_filter: bool = False
+    sparse_alignment: bool = LaserConfig.sparse_alignment
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,12 @@ def validate_pipeline_paths(input_model, distance_file, extrinsics_file, output_
 def run_pipeline(config: PipelineConfig) -> PipelineResult:
     """Keep CLI parsing out of the workflow so other Python code can reuse it."""
     input_model = Path(config.input_model).resolve()
+    # COLMAP commonly writes the first reconstruction inside sparse/0.
+    image_files = ("images.bin", "images.txt")
+    if (input_model == PipelineConfig.input_model
+            and not any((input_model / name).is_file() for name in image_files)
+            and any((input_model / "0" / name).is_file() for name in image_files)):
+        input_model = input_model / "0"
     distance_file = Path(config.distance_file).resolve()
     extrinsics_file = Path(config.extrinsics_file).resolve()
     output_dir = Path(config.output_dir).resolve()
@@ -106,13 +113,15 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
 
     laser_result = None
     if scan_file is not None:
-        print("[2/3] Stitch laser scans using the metric sparse front-camera trajectory")
+        mode = "with COLMAP point-to-plane refinement" if config.sparse_alignment else "using fixed extrinsics"
+        print(f"[2/3] Stitch laser scans {mode}")
         laser_result = stitch_laser_scans(LaserConfig(
             metric_model=aligned.output_model, distance_file=distance_file,
             scan_file=scan_file, output_dir=output_dir / "laser", extrinsics_file=laser_extrinsics,
             front_name_pattern=config.front_name_pattern, front_camera_id=config.front_camera_id,
             front_frame=config.front_frame,
             distance_step_m=config.laser_distance_step_m,
+            sparse_alignment=config.sparse_alignment,
             filter_pose_outliers=config.laser_filter_pose_outliers, overwrite=config.overwrite,
         ))
 
@@ -158,6 +167,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
         "alignment": alignment_info, "scale_fit": aligned.scale_report,
         "calibration": poses["metadata"]["calibration"], "warnings": poses["metadata"]["warnings"],
         "laser": None if laser_result is None else {
+            "sparse_alignment": config.sparse_alignment,
             "scan_file": str(scan_file), "ply_path": str(laser_result.ply_path),
             "poses_path": str(laser_result.poses_path), "report_path": str(laser_result.report_path),
             "scan_count": laser_result.scan_count, "used_scan_count": laser_result.used_scan_count,
