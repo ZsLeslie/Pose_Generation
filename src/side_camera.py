@@ -41,8 +41,13 @@ def _load_camera(side, poses_path, intrinsics_path, image_name, image_size):
     return transform, matrix, frame["front_image_name"], delta_ms
 
 
-def project_side_points(image_name, image_size, laser, *, poses_path, intrinsics_path):
-    """Return original vertex indices, in-frame pixel coordinates and pose metadata."""
+def project_side_points(image_name, image_size, laser, *, poses_path, intrinsics_path,
+                        nearest_per_pixel=False):
+    """Return vertex IDs, image coordinates and pose metadata.
+
+    In pixel mode, round to pixel centers and keep the smallest positive camera Z
+    at each pixel. The default preserves subpixel coordinates for polygon tests.
+    """
     side = image_name.lower().partition("_")[0]
     if side not in ("left", "right"):
         raise ValueError(f"不是侧相机图像：{image_name}")
@@ -57,8 +62,17 @@ def project_side_points(image_name, image_size, laser, *, poses_path, intrinsics
         xy = (front[:, :2] / front[:, 2:]) @ matrix[:2, :2].T + matrix[:2, 2]
         # Both cameras were calibrated on horizontally flipped images.
         xy[:, 0] = image_size[0] - 1 - xy[:, 0]
+        if nearest_per_pixel:
+            xy = np.floor(xy + 0.5)
         in_frame = ((xy >= 0) & (xy < image_size)).all(axis=1)
         ids, xy = ids[in_frame], xy[in_frame]
+    if nearest_per_pixel:
+        xy = xy.astype(np.int32)
+        pixel = xy[:, 1] * image_size[0] + xy[:, 0]
+        order = np.lexsort((camera[ids, 2], pixel))
+        _, first = np.unique(pixel[order], return_index=True)
+        keep = order[first]
+        ids, xy = ids[keep], xy[keep]
     details = {
         "camera": side, "method": "direct_projection", "horizontal_flip": True,
         "projection_model": "pinhole",

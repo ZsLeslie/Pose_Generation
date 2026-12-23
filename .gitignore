@@ -5,7 +5,7 @@ __pycache__/
 venv/
 .pytest_cache/
 outputs/
-tests/
+tests/*
 json/
 extrinsics/
 distance/

@@ -13,7 +13,25 @@ JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图�
 
 使用 `extrinsics/rig_extrinsics.yaml` 中的刚体外参，将 `colmap/sparse` 中每一帧前相机位姿转换为左、中、右相机位姿。中相机记为 `mid`，与 YAML 一致。
 
-## 将缺陷标到激光点云
+## 批量将左图缺陷映射到激光点云
+
+在项目根目录运行以下命令。使用已安装 `requirements.txt` 依赖的 Python 环境，例如本机的 `lidar` 环境。
+
+```powershell
+conda run -n lidar python map_left_defects.py --overlays
+```
+
+程序只处理 `json/defect_infos_by_distance.json` 中 `left` 非空的记录。它按 `left_image_name` 打开 `images/` 下的原图，按时间戳匹配 `json/poses.json` 中 50 毫秒内唯一最近的帧，使用 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 投影。默认点云为 `outputs/456/pipeline/laser/laser.ply`。可通过 `--annotations`、`--images`、`--poses`、`--left-intrinsics`、`--laser` 分别指定上述输入。点云须与位姿共用米制世界坐标系。
+
+沿用下文的侧相机去畸变和镜像约定，程序把投影坐标取整到最近像素，同一像素只保留相机坐标系中正 Z 最小的点。每个 `left[].size.contour` 在原图尺寸内独立填充，包含轮廓边界。激光点云较稀疏，没有激光采样的像素不会补点，同像素深度筛选也无法消除所有遮挡。位姿文件中标记的近似外参可能引入定位偏差。
+
+默认输出到 `outputs/456/left_defects/`。再次运行时用 `--output outputs/456/left_defects_02` 指定新目录。
+
+- `laser_marked.ply` 保留输入点云顺序，将命中点标红。`defect_laser.ply` 仅包含命中点，按输入顶点索引去重并排序。全部未命中时不写 PLY。
+- `mapping.json` 中的 `frames[].regions[]` 保留每个缺陷的 `uuid`、`fault_type`、`score`、掩膜像素数及命中点数。`pixels_xy[i]` 是原图左上角起算的 `[x, y]`，对应 `laser_vertex_indices_zero_based[i]` 指定的输入 PLY 顶点，索引从 0 开始。跨帧或重叠区域的对应关系分别记录，未命中的区域保留空列表。
+- 加上 `--overlays` 后，`overlays/` 会保存原分辨率左图预览，绿色为缺陷轮廓，红点为命中像素。
+
+## 将单张图像的手动标注映射到激光点云
 
 在项目根目录执行以下命令。程序根据标注 JSON 的 `imagePath` 文件名自动选择相机，运行时无需加载原图。
 
