@@ -23,6 +23,10 @@ def load_camera(model, image_name, image_size):
     if len(matches) != 1:
         raise ValueError(f"模型中找不到唯一对应的相机位姿：{image_name}")
     pose = matches[0]
+    return pose, *load_front_intrinsics(model, pose.camera_id, image_size)
+
+
+def load_front_intrinsics(model, target_id, image_size):
     with (model / "cameras.bin").open("rb") as stream:
         count, = struct.unpack("<Q", read_exact(stream, 8))
         for _ in range(count):
@@ -34,11 +38,11 @@ def load_camera(model, image_name, image_size):
                 fy = fx
             else:
                 raise ValueError("请使用去畸变的 PINHOLE 或 SIMPLE_PINHOLE 相机模型。")
-            if camera_id == pose.camera_id:
+            if camera_id == target_id:
                 if (width, height) != image_size:
                     raise ValueError(f"标注尺寸 {image_size} 与模型尺寸 {(width, height)} 不一致。")
-                return pose, np.array([fx, fy]), np.array([cx, cy])
-    raise ValueError(f"缺少相机 {pose.camera_id} 的内参。")
+                return np.array([fx, fy]), np.array([cx, cy])
+    raise ValueError(f"缺少相机 {target_id} 的内参。")
 
 
 def load_laser(path):
@@ -91,16 +95,22 @@ def project_laser(points, pose, focal, principal, image_size):
     return ids[visible], xy[visible], z[visible]
 
 
-def map_regions(regions, depth, camera, image_size, laser, tolerance):
-    pose, focal, principal = camera
+def check_depth(depth, image_size, xy, z, tolerance):
+    """Compare camera Z with depth samples at COLMAP pixel coordinates."""
     scale = np.array(image_size) / np.array(depth.shape[::-1])
     if not np.isclose(scale[0], scale[1], rtol=0.002):
         raise ValueError("深度图和标注图的宽高比不一致，请检查裁剪或缩放。")
-    ids, xy, z = project_laser(laser, pose, focal, principal, image_size)
     pixels = np.floor(xy / scale).astype(int)
     measured = depth[pixels[:, 1], pixels[:, 0]]
     difference = np.abs(z - measured)
     consistent = (measured > 0) & (difference <= tolerance)
+    return consistent, difference, scale
+
+
+def map_regions(regions, depth, camera, image_size, laser, tolerance):
+    pose, focal, principal = camera
+    ids, xy, z = project_laser(laser, pose, focal, principal, image_size)
+    consistent, difference, scale = check_depth(depth, image_size, xy, z, tolerance)
 
     # Back-project the annotated depth samples independently of laser coverage.
     rows, cols = np.nonzero(depth)

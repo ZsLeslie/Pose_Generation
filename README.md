@@ -31,6 +31,22 @@ conda run -n lidar python map_left_defects.py --overlays
 - `mapping.json` 中的 `frames[].regions[]` 保留每个缺陷的 `uuid`、`fault_type`、`score`、掩膜像素数及命中点数。`pixels_xy[i]` 是原图左上角起算的 `[x, y]`，对应 `laser_vertex_indices_zero_based[i]` 指定的输入 PLY 顶点，索引从 0 开始。跨帧或重叠区域的对应关系分别记录，未命中的区域保留空列表。
 - 加上 `--overlays` 后，`overlays/` 会保存原分辨率左图预览，绿色为缺陷轮廓，红点为命中像素。
 
+## 将左图缺陷点云投影到前相机图像
+
+```powershell
+conda run -n lidar python project_front_defects.py --depth-dir depth
+```
+
+脚本默认将 `outputs/456/left_defects/defect_laser.ply` 投影到前相机原图。程序优先查找 `D:/Data/CarData/task_456/images`，该目录不存在时使用本机的 `D:/Data/CarData/task_456/image`。通过 `--laser`、`--images` 和 `--annotations` 可更换输入。前相机位姿和去畸变内参读取自 `outputs/456/pipeline_cad/sparse_metric`。使用其他点云时，需用 `--model` 指定与点云共用米制世界坐标系的模型。
+
+原图模式从图像目录的上一级读取 `calib_front.json`（可用 `--raw-calibration` 指定），使用其中的 K 和 D 将激光点投影到带镜头畸变的像素坐标。前图不做水平翻转。程序按 `front_image_name` 匹配 `json/defect_infos_by_distance_labeled.json` 中的 `front[].size.contour`，直接使用原始轮廓。深度图仍按去畸变坐标采样，超出深度图视野的原图投影点只出现在直接投影图中。
+
+原图模式默认输出到 `outputs/456/front_projection_raw`，重跑时用 `--output` 指定新目录。使用 `--undistorted` 可切换到 `images_undistorted` 和 `outputs/456/front_projection`。若需将原图标注转换到去畸变图像上，可用 `--annotation-calibration D:/Data/CarData/task_456/calib_front.json`，此参数自动启用去畸变图模式。
+
+- `overlays/` 用绿色绘制标注轮廓，用红色显示全部画面内投影，可能包含被遮挡点。
+- `depth_overlays/` 在指定 `--depth-dir` 时额外生成。保留相机 Z 与有效深度差不超过 `--tolerance`（默认 0.10 米）的点。深度 PNG 像素值除以 `--depth-scale`（默认 1000）得到米。
+- `projection.json` 记录各帧、各标注的命中数和缺陷点索引。每帧 `points/<图像名>.json` 中的 `vertex_indices[i]` 为输入缺陷 PLY 从 0 开始的顶点序号，`pixels_xy[i]` 是对应的整数像素坐标。启用深度筛选时，`depth_vertex_indices` 列出通过筛选的顶点序号。
+
 ## 将单张图像的手动标注映射到激光点云
 
 在项目根目录执行以下命令。程序根据标注 JSON 的 `imagePath` 文件名自动选择相机，运行时无需加载原图。

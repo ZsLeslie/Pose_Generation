@@ -22,7 +22,7 @@ def read_contour(defect, size):
     if (points.ndim != 2 or points.shape[1] != 2 or points.dtype.kind not in "iu"
             or (points < 0).any() or (points > size).any()
             or not valid_polygon(tuple(map(tuple, points.tolist())))):
-        raise ValueError(f"左图缺陷轮廓无效：{defect['uuid']}")
+        raise ValueError(f"缺陷轮廓无效：{defect['uuid']}")
     return points.astype(np.int32)
 
 
