@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import PROJECT_ROOT
-from .generate_poses import generate_poses, load_extrinsics
-from .laser_ply import LaserConfig, load_laser_extrinsics, stitch_laser_scans
+from .calibration import load_extrinsics, load_laser_extrinsics
+from .file_io import write_json
+from .generate_poses import generate_poses
+from .laser_ply import LaserConfig, stitch_laser_scans
 from .transformZ import AlignmentConfig, align_model
 
 
@@ -27,8 +28,8 @@ class PipelineConfig:
     overwrite: bool = False
     scan_file: Path | None = PROJECT_ROOT / "scan/scan.json"
     laser_extrinsics_file: Path | None = None
-    laser_distance_step_m: float = 0.01
-    laser_filter_pose_outliers: bool = True
+    laser_distance_step_m: float = LaserConfig.distance_step_m
+    laser_filter_pose_outliers: bool = LaserConfig.filter_pose_outliers
     sync_pose_outlier_filter: bool = False
     sparse_alignment: bool = LaserConfig.sparse_alignment
 
@@ -174,8 +175,7 @@ def run_pipeline(config: PipelineConfig) -> PipelineResult:
             "point_count": laser_result.point_count, "excluded_pose_names": list(laser_result.excluded_pose_names),
         },
     }
-    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
-                           encoding="utf-8")
+    write_json(report_path, report)
     return PipelineResult(
         aligned.output_model, poses_dir / "poses.json", poses_dir / "poses.csv", report_path,
         aligned.reference_image, poses["metadata"]["frame_count"], aligned.meters_per_input_unit,

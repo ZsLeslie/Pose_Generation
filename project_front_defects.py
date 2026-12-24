@@ -1,18 +1,21 @@
 """Project a world-space defect PLY onto original or rectified front images."""
 
 import argparse
-import json
-import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
-from map_defects import check_depth, load_depth, load_front_intrinsics, load_laser, project_laser
-from map_left_defects import read_contour
-from src import PROJECT_ROOT
-from src.colmap_io import read_front_poses
+from src import PROJECT_ROOT, SIDE_CAMERAS
+from src.annotations import read_records
+from src.cli import add_depth_options, run_defect_command
+from src.colmap_io import load_front_intrinsics, read_front_poses
+from src.defect_overlays import contour_hits, draw_contour, draw_points
+from src.file_io import read_json, result_directory, write_json
+from src.pointcloud import load_laser
+from src.projection import check_depth, load_depth, project_laser, project_raw, validate_depth_options
 
 
 def load_frames(model, annotations):
@@ -20,9 +23,7 @@ def load_frames(model, annotations):
     by_name = {Path(p.name).name: p for p in poses}
     if len(by_name) != len(poses):
         raise ValueError("前相机模型中的图像文件名不唯一。")
-    records = json.loads(annotations.read_text(encoding="utf-8-sig"))
-    if not isinstance(records, list):
-        raise ValueError("标注文件应为按距离排列的记录列表。")
+    records = read_records(annotations)
     labels = {}
     for record in records:
         if not record["front"]:
@@ -36,44 +37,14 @@ def load_frames(model, annotations):
 
 def save_overlay(image, pixels, path):
     preview = image.copy()
-    draw = ImageDraw.Draw(preview)
-    for x, y in pixels.tolist():
-        draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill="#ff3030", outline="black")
+    draw_points(preview, pixels)
     preview.save(path, quality=94, subsampling=0)
 
 
-def project_raw(points, pose, size, calibration):
-    """Return raw pixel indices and the corresponding normalized camera rays."""
-    if (calibration["image_width"], calibration["image_height"]) != size:
-        raise ValueError(f"前相机标定与原图尺寸不一致：{pose.name}")
-    k = np.asarray(calibration["K"], float)
-    d = np.asarray(calibration["D"], float)
-    camera = (points - pose.center) @ pose.camera_from_world[:3, :3].T
-    ids = np.flatnonzero(camera[:, 2] > 0)
-    if not len(ids):
-        return ids, np.empty((0, 2), np.int32), np.empty((0, 2)), np.empty(0)
-
-    # Test visibility after distortion. Some raw pixels lie outside the rectified view.
-    uv, _ = cv2.projectPoints(camera[ids], np.zeros(3), np.zeros(3), k, d)
-    uv = uv[:, 0]
-    pixels = np.floor(uv + .5)
-    inside = ((pixels >= 0) & (pixels < size)).all(axis=1)
-    ids, pixels = ids[inside], pixels[inside].astype(np.int32)
-    rays = camera[ids, :2] / camera[ids, 2:]
-    if len(ids):
-        # Far off-axis rays can fold back into the image under a polynomial lens model.
-        inverse = cv2.undistortPointsIter(
-            uv[inside, None], k, d, None, None,
-            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30, 1e-7))
-        valid = np.linalg.norm(inverse[:, 0] - rays, axis=1) < 1e-5
-        ids, pixels, rays = ids[valid], pixels[valid], rays[valid]
-    return ids, pixels, rays, camera[ids, 2]
-
-
-def render_frame(args, name, pose, defects, points, output, calibration, raw):
+def render_frame(args, name, pose, defects, points, output, calibration, raw, *, intrinsics=load_front_intrinsics):
     with Image.open(args.images / name) as source:
         image = source.convert("RGB")
-    focal, principal = load_front_intrinsics(args.model, pose.camera_id, image.size)
+    focal, principal = intrinsics(args.model, pose.camera_id, image.size)
     if raw:
         ids, pixels, rays, z = project_raw(points, pose, image.size, calibration)
         xy = rays * focal + principal  # depth PNGs stay in COLMAP coordinates
@@ -87,34 +58,26 @@ def render_frame(args, name, pose, defects, points, output, calibration, raw):
         consistent = np.zeros(len(ids), dtype=bool)
         consistent[valid], _, _ = check_depth(depth, image.size, xy[valid], z[valid], args.tolerance)
 
-    mask = np.zeros(image.size[::-1], np.uint8)
+    def rectify(contour):
+        if (calibration["image_width"], calibration["image_height"]) != image.size:
+            raise ValueError(f"标定与图像尺寸不一致：{name}")
+        target = np.diag([*focal, 1.0])
+        target[:2, 2] = principal
+        xy_rect = cv2.undistortPoints(
+            contour.astype(float)[:, None], np.asarray(calibration["K"], float),
+            np.asarray(calibration["D"], float), P=target)
+        return np.rint(xy_rect[:, 0]).astype(np.int32)
+
     inside_any = np.zeros(len(ids), dtype=bool)
     regions = []
-    draw = ImageDraw.Draw(image)
-    for defect in defects:
-        contour = read_contour(defect, image.size)
-        if not raw and calibration is not None:
-            if (calibration["image_width"], calibration["image_height"]) != image.size:
-                raise ValueError(f"标定与图像尺寸不一致：{name}")
-            # Only the annotation vertices are distorted. The target is already rectified.
-            target = np.diag([*focal, 1.0])
-            target[:2, 2] = principal
-            xy_rect = cv2.undistortPoints(
-                contour.astype(float)[:, None], np.asarray(calibration["K"], float),
-                np.asarray(calibration["D"], float), P=target)
-            contour = np.rint(xy_rect[:, 0]).astype(np.int32)
-        mask.fill(0)
-        cv2.fillPoly(mask, [contour], 1)
-        inside = mask[pixels[:, 1], pixels[:, 0]].astype(bool)
+    transform = rectify if not raw and calibration is not None else None
+    for region, contour, inside, _ in contour_hits(defects, image.size, pixels, rectify=transform):
         inside_any |= inside
-        region = {
-            "uuid": defect["uuid"], "fault_type": defect["fault_type"], "score": defect["score"],
-            "count": int(inside.sum()), "vertex_indices": ids[inside].tolist(),
-        }
+        region.update(count=int(inside.sum()), vertex_indices=ids[inside].tolist())
         if consistent is not None:
             region["depth_count"] = int((inside & consistent).sum())
         regions.append(region)
-        draw.polygon(contour.ravel().tolist(), outline="#00ff99", width=4)
+        draw_contour(image, contour)
 
     save_overlay(image, pixels, output / "overlays" / name)
     coordinates = {"vertex_indices": ids.tolist(), "pixels_xy": pixels.tolist()}
@@ -129,34 +92,29 @@ def render_frame(args, name, pose, defects, points, output, calibration, raw):
         coordinates["depth_vertex_indices"] = ids[consistent].tolist()
         frame["depth_count"] = int(consistent.sum())
         frame["depth_inside_annotation_count"] = int((inside_any & consistent).sum())
-    (output / frame["coordinates"]).write_text(
-        json.dumps(coordinates, separators=(",", ":")) + "\n", encoding="utf-8")
+    write_json(output / frame["coordinates"], coordinates, indent=None, compact=True)
     return frame
 
 
 def run(args):
-    if args.output.exists():
-        raise FileExistsError(f"请用 --output 指定新的输出目录：{args.output}")
-    if args.depth_dir and (not np.isfinite([args.depth_scale, args.tolerance]).all()
-                           or min(args.depth_scale, args.tolerance) <= 0):
-        raise ValueError("深度缩放系数和允许的深度差必须为正数。")
-    raw_path = getattr(args, "raw_calibration", None)
-    annotation_path = getattr(args, "annotation_calibration", None)
-    if raw_path and annotation_path:
-        raise ValueError("原图模式直接使用原始标注，无需转换轮廓。")
-    calib_path = raw_path or annotation_path
-    calibration = json.loads(calib_path.read_text(encoding="utf-8-sig")) if calib_path else None
-    points, _ = load_laser(args.laser)
-    frames = load_frames(args.model, args.annotations)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=args.output.parent) as temporary:
-        staged = Path(temporary) / "result"
-        staged.mkdir()
+    with result_directory(args.output) as staged:
+        if args.depth_dir:
+            validate_depth_options(args.depth_scale, args.tolerance)
+        raw_path = getattr(args, "raw_calibration", None)
+        annotation_path = getattr(args, "annotation_calibration", None)
+        if raw_path and annotation_path:
+            raise ValueError("原图模式直接使用原始标注，无需转换轮廓。")
+        calib_path = raw_path or annotation_path
+        calibration = read_json(calib_path) if calib_path else None
+        points, _ = load_laser(args.laser)
+        frames = load_frames(args.model, args.annotations)
         (staged / "overlays").mkdir()
         (staged / "points").mkdir()
         if args.depth_dir:
             (staged / "depth_overlays").mkdir()
-        results = [render_frame(args, name, pose, defects, points, staged, calibration, bool(raw_path))
+        intrinsics = lru_cache(maxsize=None)(load_front_intrinsics)
+        results = [render_frame(args, name, pose, defects, points, staged, calibration,
+                                bool(raw_path), intrinsics=intrinsics)
                    for name, pose, defects in frames]
         regions = [r for frame in results for r in frame["regions"]]
         report = {
@@ -174,19 +132,19 @@ def run(args):
             report.update(depth_dir=str(args.depth_dir.resolve()), depth_scale=args.depth_scale,
                           tolerance_m=args.tolerance,
                           depth_hit_region_count=sum(r["depth_count"] > 0 for r in regions))
-        (staged / "projection.json").write_text(
-            json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-        staged.rename(args.output)
+        write_json(staged / "projection.json", report)
     print(f"{len(points)} vertices, {len(results)} front images, "
           f"{report['hit_region_count']}/{len(regions)} regions hit. Output: {args.output}")
     if args.depth_dir:
         print(f"Depth-consistent hits: {report['depth_hit_region_count']}/{len(regions)} regions.")
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     base = PROJECT_ROOT / "outputs/456"
-    parser.add_argument("--laser", type=Path, default=base / "left_defects/defect_laser.ply")
+    parser.add_argument("--camera", "--source-camera", choices=SIDE_CAMERAS, default="left",
+                        help="Source of the world-space defect PLY. Target camera is always front.")
+    parser.add_argument("--laser", type=Path, help="Override the source camera's defect_laser.ply")
     parser.add_argument("--model", type=Path, default=base / "pipeline_cad/sparse_metric")
     parser.add_argument("--annotations", type=Path, default=PROJECT_ROOT / "json/defect_infos_by_distance_labeled.json")
     parser.add_argument("--images", type=Path, help="Front image directory (original images by default)")
@@ -195,10 +153,9 @@ def main():
     parser.add_argument("--undistorted", action="store_true", help="Use rectified images and pinhole projection")
     parser.add_argument("--annotation-calibration", type=Path,
                         help="Use calib_front.json only for polygons labeled on distorted images")
-    parser.add_argument("--depth-dir", type=Path, help="Also render depth-consistent points using front depth PNGs")
-    parser.add_argument("--depth-scale", type=float, default=1000.0)
-    parser.add_argument("--tolerance", type=float, default=0.10, help="Maximum camera Z difference in meters")
-    args = parser.parse_args()
+    add_depth_options(parser)
+    args = parser.parse_args(argv)
+    args.laser = args.laser or base / f"{args.camera}_defects/defect_laser.ply"
     task = Path("D:/Data/CarData/task_456")
     rectified = args.undistorted or args.annotation_calibration is not None
     if args.images is None:
@@ -209,11 +166,13 @@ def main():
     if not rectified and not args.raw_calibration:
         args.raw_calibration = args.images.parent / "calib_front.json"
     if args.output is None:
-        args.output = base / ("front_projection" if rectified else "front_projection_raw")
-    try:
-        run(args)
-    except (OSError, ValueError, TypeError, KeyError, cv2.error) as error:
-        parser.exit(2, f"ERROR: {error}\n")
+        prefix = "" if args.camera == "left" else f"{args.camera}_"
+        args.output = base / (prefix + ("front_projection" if rectified else "front_projection_raw"))
+    return args
+
+
+def main():
+    run_defect_command(run, parse_args())
 
 
 if __name__ == "__main__":

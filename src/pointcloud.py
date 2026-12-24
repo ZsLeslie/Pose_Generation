@@ -1,4 +1,4 @@
-"""Colored PLY output and optional filters adapted from the supplied laser_ply.py."""
+"""Colored PLY input/output and optional filters adapted from the supplied laser_ply.py."""
 
 from pathlib import Path
 
@@ -37,6 +37,29 @@ def radius_outlier_filter(points, colors, radius=0.2, min_neighbors=2):
     return points[keep], colors[keep]
 
 
+def load_laser(path):
+    """Read the ASCII XYZ/RGB PLY produced by src.pointcloud.write_ply."""
+    with Path(path).open("rb") as stream:
+        if stream.readline().strip() != b"ply" or stream.readline().strip() != b"format ascii 1.0":
+            raise ValueError("请输入本项目拼接生成的 ASCII PLY。")
+        fields = []
+        count = 0
+        for line in stream:
+            parts = line.split()
+            if parts[:2] == [b"element", b"vertex"]:
+                count = int(parts[2])
+            elif parts[:1] == [b"property"]:
+                fields.append(parts[-1])
+            elif parts == [b"end_header"]:
+                break
+        if count <= 0 or fields != b"x y z red green blue".split():
+            raise ValueError("需要包含 XYZ 和 RGB 的激光点云。")
+        data = np.loadtxt(stream, ndmin=2)
+    if data.shape != (count, 6) or not np.isfinite(data).all():
+        raise ValueError("激光点云数量或坐标异常。")
+    return data[:, :3], data[:, 3:].astype(np.uint8)
+
+
 def write_ply(points, colors, path):
     """Write the source script's XYZ + grayscale/RGB ASCII PLY format."""
     points = np.asarray(points, dtype=np.float64)
@@ -54,3 +77,16 @@ def write_ply(points, colors, path):
         for start in range(0, len(points), 65536):
             values = np.column_stack([points[start:start + 65536], colors[start:start + 65536]])
             np.savetxt(stream, values, fmt=["%.6f"] * 3 + ["%d"] * 3)
+
+
+def write_laser_selection(output, points, colors, indices):
+    """Export the selected vertices and a marked copy, keeping source colors intact."""
+    indices = np.asarray(indices)
+    if indices.dtype == bool:
+        indices = np.flatnonzero(indices)
+    if not len(indices):
+        return
+    marked = colors.copy()
+    marked[indices] = [255, 0, 0]
+    write_ply(points[indices], marked[indices], output / "defect_laser.ply")
+    write_ply(points, marked, output / "laser_marked.ply")

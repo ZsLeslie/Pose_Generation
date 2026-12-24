@@ -1,7 +1,8 @@
 """Read cumulative travel distances from TXT or convert Excel to TXT first."""
 
 import math
-from pathlib import Path
+import re
+from pathlib import Path, PurePosixPath
 
 
 EXCEL_DISTANCE_SUFFIXES = {".xlsx", ".xlsm", ".xls", ".excel"}
@@ -130,3 +131,86 @@ def read_distances(path):
     if not distances:
         raise ValueError(f"No distance records in {path}")
     return distances
+
+
+def timestamp_seconds(value):
+    """Accept epoch seconds, milliseconds, microseconds or nanoseconds."""
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("Timestamp must be finite and nonnegative")
+    for threshold, divisor in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):
+        if value >= threshold:
+            return value / divisor
+    return value
+
+
+def timestamp_from_name(name):
+    stem = PurePosixPath(name.replace("\\", "/")).stem
+    tokens = re.findall(r"\d+(?:\.\d+)?", stem)
+    if not tokens or len(tokens[-1].split(".")[0]) < 10:
+        raise ValueError(f"No capture timestamp in {name}; supply an Excel time/timestamp column")
+    return timestamp_seconds(tokens[-1])
+
+
+def read_image_times(distance_file):
+    """Excel time is optional; TXT inputs use the capture timestamp in the name."""
+    if Path(distance_file).suffix.lower() not in EXCEL_DISTANCE_SUFFIXES:
+        return {}
+    rows = iter_excel_distance_rows(Path(distance_file))
+    try:
+        for _, values in rows:
+            if not any(value is not None and str(value).strip() for value in values):
+                continue
+            headers = [str(value).strip().lower() for value in values]
+            names = [i for i, value in enumerate(headers) if value in IMAGE_NAME_HEADERS]
+            times = [i for i, value in enumerate(headers) if value in {"time", "timestamp", "timestamp_s", "时间", "时间戳"}]
+            if len(names) != 1 or len(times) != 1:
+                return {}
+            name_column, time_column = names[0], times[0]
+            break
+        else:
+            return {}
+        result = {}
+        for line_number, values in rows:
+            if len(values) <= max(name_column, time_column):
+                continue
+            name, value = values[name_column], values[time_column]
+            if name is None or value is None or str(value).strip() == "":
+                continue
+            try:
+                result[str(name).strip().replace("\\", "/")] = timestamp_seconds(value)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{distance_file}:row {line_number}: invalid capture timestamp") from error
+        return result
+    finally:
+        rows.close()
+
+
+def match_record(name, values, *, by_basename=None):
+    normalized = name.replace("\\", "/")
+    if normalized in values:
+        return normalized, values[normalized]
+    basename = normalized.rsplit("/", 1)[-1]
+    if by_basename is None:
+        matches = [(key, value) for key, value in values.items() if key.rsplit("/", 1)[-1] == basename]
+    else:
+        matches = by_basename.get(basename, [])
+    if len(matches) != 1:
+        raise ValueError(f"Missing or ambiguous distance/time record for {name}")
+    return matches[0]
+
+
+def match_distances(images, distances):
+    """Pair registered images and meter readings, rejecting ambiguous or reused records."""
+    by_basename = {}
+    for key, value in distances.items():
+        by_basename.setdefault(key.rsplit("/", 1)[-1], []).append((key, value))
+    used = set()
+    for image in images:
+        key, distance = match_record(image.name, distances, by_basename=by_basename)
+        if key in used:
+            raise ValueError(f"Distance record matches multiple cameras: {key}")
+        if not math.isfinite(distance) or distance < 0:
+            raise ValueError(f"Invalid distance for image: {image.name}")
+        used.add(key)
+        yield image, distance

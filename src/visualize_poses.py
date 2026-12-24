@@ -18,12 +18,11 @@ import plotly.graph_objects as go
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src import PROJECT_ROOT
+from src import ALL_CAMERAS as CAMERAS, PROJECT_ROOT
 from src.colmap_io import natural_key
 from src.geometry import quaternion_to_rotation
 
 
-CAMERAS = ("front", "left", "mid", "right")
 COLORS = dict(zip(CAMERAS, ("#2563eb", "#ea580c", "#059669", "#9333ea")))
 LABELS = {"front": "前相机 front", "left": "左相机 left",
           "mid": "中相机 mid", "right": "右相机 right"}

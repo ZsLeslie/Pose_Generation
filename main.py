@@ -9,6 +9,8 @@ from pathlib import Path
 
 import cv2
 
+from src import RIG_CAMERAS
+from src.cli import add_alignment_options, add_front_options, add_laser_options
 from src.pipeline import PipelineConfig, run_pipeline
 
 
@@ -23,23 +25,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="OpenCV rig extrinsics YAML")
     parser.add_argument("--output", type=Path, default=defaults.output_dir,
                         help="Pipeline output directory")
-    parser.add_argument("--reference-image", help="Reference front image; default: first registered front image")
-    parser.add_argument("--colmap-bin", default=defaults.colmap_bin, help="COLMAP executable path or command")
-    parser.add_argument("--front-frame", choices=("work", "capture"), default=defaults.front_frame)
-    parser.add_argument("--front-name-pattern", default=defaults.front_name_pattern)
-    parser.add_argument("--front-camera-id", type=int)
-    parser.add_argument("--scan", type=Path, default=defaults.scan_file,
-                        help="LaserScan JSON Lines file; default: scan/scan.json")
+    add_alignment_options(parser, colmap_bin=defaults.colmap_bin)
+    add_front_options(parser, name_pattern=defaults.front_name_pattern, frame=defaults.front_frame)
+    add_laser_options(parser, scan=defaults.scan_file, distance_step=defaults.laser_distance_step_m,
+                      sparse_alignment=defaults.sparse_alignment, pipeline=True)
     parser.add_argument("--skip-laser", action="store_true", help="Run camera alignment and rig poses only")
-    parser.add_argument("--sparse-alignment", action=argparse.BooleanOptionalAction,
-                        default=defaults.sparse_alignment,
-                        help="Refine laser extrinsics and range offset using COLMAP points (default: enabled)")
-    parser.add_argument("--laser-extrinsics", type=Path,
-                        help="Optional OpenCV YAML containing H_front_from_laser and translation_unit: m")
-    parser.add_argument("--laser-distance-step", type=float, default=defaults.laser_distance_step_m,
-                        help="Laser distance grid in meters; 0 uses all unique scan distances")
-    parser.add_argument("--keep-laser-pose-outliers", action="store_true",
-                        help="Disable pose-outlier exclusion for laser interpolation")
     parser.add_argument("--sync-pose-outlier-filter", action="store_true",
                         help="Also exclude laser-detected outlier frames from four-camera pose exports")
     parser.add_argument("--overwrite", action="store_true", help="Replace existing pipeline results")
@@ -65,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         result = run_pipeline(config)
     except (OSError, ValueError, RuntimeError, cv2.error) as error:
         parser.exit(2, f"ERROR: {error}\n")
-    print(f"Completed: {result.frame_count} front frames and {result.frame_count * 3} side poses")
+    print(f"Completed: {result.frame_count} front frames and {result.frame_count * len(RIG_CAMERAS)} side poses")
     print(f"Reference world frame: {result.reference_image}; output unit: meters")
     print(f"Aligned model: {result.aligned_model}")
     print(f"Four-camera poses: {result.poses_csv}")

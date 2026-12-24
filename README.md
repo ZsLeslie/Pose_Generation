@@ -1,4 +1,4 @@
-# 三相机位姿生成流程
+# 四相机位姿、激光拼接与缺陷映射
 
 ## 手动标注缺陷
 
@@ -13,35 +13,53 @@ JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图�
 
 使用 `extrinsics/rig_extrinsics.yaml` 中的刚体外参，将 `colmap/sparse` 中每一帧前相机位姿转换为左、中、右相机位姿。中相机记为 `mid`，与 YAML 一致。
 
-## 批量将左图缺陷映射到激光点云
+## 批量将左图或右图缺陷映射到激光点云
 
 在项目根目录运行以下命令。使用已安装 `requirements.txt` 依赖的 Python 环境，例如本机的 `lidar` 环境。
 
 ```powershell
-conda run -n lidar python map_left_defects.py --overlays
+conda run -n lidar python map_side_defects.py --camera right --overlays
+conda run -n lidar python map_side_defects.py --camera left --overlays
 ```
 
-程序只处理 `json/defect_infos_by_distance.json` 中 `left` 非空的记录。它按 `left_image_name` 打开 `images/` 下的原图，按时间戳匹配 `json/poses.json` 中 50 毫秒内唯一最近的帧，使用 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 投影。默认点云为 `outputs/456/pipeline/laser/laser.ply`。可通过 `--annotations`、`--images`、`--poses`、`--left-intrinsics`、`--laser` 分别指定上述输入。点云须与位姿共用米制世界坐标系。
+每次运行只读取 `json/defect_infos_by_distance.json` 中所选相机的非空标注。省略 `--camera` 时默认选择左相机。原来的 `map_left_defects.py` 命令仍可使用。
 
-沿用下文的侧相机去畸变和镜像约定，程序把投影坐标取整到最近像素，同一像素只保留相机坐标系中正 Z 最小的点。每个 `left[].size.contour` 在原图尺寸内独立填充，包含轮廓边界。激光点云较稀疏，没有激光采样的像素不会补点，同像素深度筛选也无法消除所有遮挡。位姿文件中标记的近似外参可能引入定位偏差。
+| 相机 | 图像名与缺陷字段 | 图像目录 | 位姿文件 | 内参文件 |
+|---|---|---|---|---|
+| `right` | `right_image_name`、`right` | `right_images/` | `json/right/poses.json` | `extrinsics/right_camera_intrinsic.yaml` |
+| `left` | `left_image_name`、`left` | `left_images/` | `json/left/poses.json` | `extrinsics/left_camera_intrinsic.yaml` |
 
-默认输出到 `outputs/456/left_defects/`。再次运行时用 `--output outputs/456/left_defects_02` 指定新目录。
+程序按时间戳匹配 50 毫秒内唯一最近的帧，使用该帧的 `poses.right.camera_from_world` 或 `poses.left.camera_from_world` 投影。缺少左相机默认图像目录或位姿文件时，分别回退到旧路径 `images/` 或 `json/poses.json`。默认点云为 `outputs/456/pipeline/laser/laser.ply`，须与位姿共用米制世界坐标系。可用 `--annotations`、`--images`、`--poses`、`--intrinsics`、`--laser` 指定输入。内参参数也可按所选相机写成 `--right-intrinsics` 或 `--left-intrinsics`。
+
+沿用下文的侧相机去畸变和镜像约定，程序把投影坐标取整到最近像素，同一像素只保留相机坐标系中正 Z 最小的点。每个缺陷的 `size.contour` 在原图尺寸内独立填充，包含轮廓边界。激光点云较稀疏，没有激光采样的像素不会补点，同像素深度筛选也无法消除所有遮挡。
+
+右图默认输出到 `outputs/456/right_defects/`，左图默认输出到 `outputs/456/left_defects/`。再次运行时用 `--output outputs/456/right_defects_02` 等参数指定新目录。
 
 - `laser_marked.ply` 保留输入点云顺序，将命中点标红。`defect_laser.ply` 仅包含命中点，按输入顶点索引去重并排序。全部未命中时不写 PLY。
 - `mapping.json` 中的 `frames[].regions[]` 保留每个缺陷的 `uuid`、`fault_type`、`score`、掩膜像素数及命中点数。`pixels_xy[i]` 是原图左上角起算的 `[x, y]`，对应 `laser_vertex_indices_zero_based[i]` 指定的输入 PLY 顶点，索引从 0 开始。跨帧或重叠区域的对应关系分别记录，未命中的区域保留空列表。
-- 加上 `--overlays` 后，`overlays/` 会保存原分辨率左图预览，绿色为缺陷轮廓，红点为命中像素。
+- 加上 `--overlays` 后，`overlays/` 会保存所选相机的原分辨率预览，绿色为缺陷轮廓，红点为命中像素。
 
-## 将左图缺陷点云投影到前相机图像
+## 将任一侧的缺陷点云投影到前相机图像
 
 ```powershell
-conda run -n lidar python project_front_defects.py --depth-dir depth
+conda run -n lidar python project_front_defects.py --camera left --depth-dir depth
+conda run -n lidar python project_front_defects.py --camera right --depth-dir depth
 ```
 
-脚本默认将 `outputs/456/left_defects/defect_laser.ply` 投影到前相机原图。程序优先查找 `D:/Data/CarData/task_456/images`，该目录不存在时使用本机的 `D:/Data/CarData/task_456/image`。通过 `--laser`、`--images` 和 `--annotations` 可更换输入。前相机位姿和去畸变内参读取自 `outputs/456/pipeline_cad/sparse_metric`。使用其他点云时，需用 `--model` 指定与点云共用米制世界坐标系的模型。
+`--camera` 指定点云来源，也可以写成 `--source-camera`。默认读取 `outputs/456/left_defects/defect_laser.ply`，指定 `right` 时读取 `outputs/456/right_defects/defect_laser.ply`。显式指定的 `--laser` 优先。两种来源都使用前相机的位姿和内参，已经位于世界坐标系的点无需再做侧相机镜像或外参变换。
+
+程序优先查找 `D:/Data/CarData/task_456/images`，该目录不存在时使用本机的 `D:/Data/CarData/task_456/image`。通过 `--laser`、`--images` 和 `--annotations` 可更换输入。前相机位姿和去畸变内参读取自 `outputs/456/pipeline_cad/sparse_metric`。使用其他点云时，需用 `--model` 指定与点云共用米制世界坐标系的模型。
 
 原图模式从图像目录的上一级读取 `calib_front.json`（可用 `--raw-calibration` 指定），使用其中的 K 和 D 将激光点投影到带镜头畸变的像素坐标。前图不做水平翻转。程序按 `front_image_name` 匹配 `json/defect_infos_by_distance_labeled.json` 中的 `front[].size.contour`，直接使用原始轮廓。深度图仍按去畸变坐标采样，超出深度图视野的原图投影点只出现在直接投影图中。
 
-原图模式默认输出到 `outputs/456/front_projection_raw`，重跑时用 `--output` 指定新目录。使用 `--undistorted` 可切换到 `images_undistorted` 和 `outputs/456/front_projection`。若需将原图标注转换到去畸变图像上，可用 `--annotation-calibration D:/Data/CarData/task_456/calib_front.json`，此参数自动启用去畸变图模式。
+默认结果写在 `outputs/456/` 下，重跑时用 `--output` 指定新目录。
+
+| 点云来源 | 前相机原图 | 前相机去畸变图（`--undistorted`） |
+|---|---|---|
+| `left` | `front_projection_raw/` | `front_projection/` |
+| `right` | `right_front_projection_raw/` | `right_front_projection/` |
+
+使用 `--undistorted` 时默认读取 `images_undistorted/`。若需将原图标注转换到去畸变图像上，可用 `--annotation-calibration D:/Data/CarData/task_456/calib_front.json`，此参数自动启用去畸变图模式。
 
 - `overlays/` 用绿色绘制标注轮廓，用红色显示全部画面内投影，可能包含被遮挡点。
 - `depth_overlays/` 在指定 `--depth-dir` 时额外生成。保留相机 Z 与有效深度差不超过 `--tolerance`（默认 0.10 米）的点。深度 PNG 像素值除以 `--depth-scale`（默认 1000）得到米。
@@ -61,10 +79,7 @@ python map_defects.py right_images/right_1785227493506.jpg.defects.json
 
 **左右侧相机直接投影**。请在已去畸变、保留采集时镜像方向的图像上标注。`src/side_camera.py` 按时间戳匹配 50 毫秒内唯一最近的前相机帧，再读取该帧对应侧的 `camera_from_world`。左右相机标定时均做过水平翻转，因此程序在针孔投影后用 `x = 图像宽度 - 1 - x` 将投影点换回标注坐标。投影时忽略 YAML 中的畸变系数。如果去畸变时使用了新内参、裁剪或缩放，请在 YAML 中提供相应的 `camera_matrix` 和图像尺寸。
 
-| 原图 | 位姿文件及参数 | 内参文件及参数 |
-| --- | --- | --- |
-| `images/left_*.jpg` | `json/poses.json` (`--poses`) | `extrinsics/left_camera_intrinsic.yaml` (`--left-intrinsics`) |
-| `right_images/right_*.jpg` | `json/right/poses.json` (`--right-poses`) | `extrinsics/right_camera_intrinsic.yaml` (`--right-intrinsics`) |
+侧相机的位姿和内参默认路径与批量映射相同。使用 `--poses` 和 `--intrinsics` 可以覆盖自动选择的路径。原有的 `--right-poses`、`--left-intrinsics` 和 `--right-intrinsics` 仍可使用。
 
 投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
 
@@ -74,13 +89,16 @@ python map_defects.py right_images/right_1785227493506.jpg.defects.json
 
 每次运行使用新目录。省略 `--output` 时默认写到 `outputs/456/defects/<图像名>/`。用 CloudCompare 打开 `laser_marked.ply` 查看完整点云中的红点，或打开 `defect_laser.ply` 单独查看命中的激光点。`defect_depth.ply` 为深度图还原的蓝色区域。`mapping.json` 记录各个标注的点数、深度差以及激光点在输入 PLY 中从 0 开始的序号。没有匹配时只输出报告和可用的深度点。
 
-## 将缺陷点云投影到已标注的左图
+## 将缺陷点云投影到已标注的侧相机图像
 
 ```powershell
-python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --output outputs/456/left_projection
+python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --camera left --output outputs/456/left_projection
+python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --camera right --output outputs/456/right_projection
 ```
 
-程序读取 `images/*.defects.json`，按 `imagePath` 选择已有多边形标注的 `left_*` 原图。每张左图按自己的时间戳匹配 `json/poses.json` 中的左相机位姿。点云应与位姿共用米制世界坐标系，图像应符合上文侧相机的去畸变和镜像约定。可用 `--images`、`--poses` 和 `--left-intrinsics` 修改输入路径。
+这里 `--camera` 选择目标相机，默认是 `left`。程序在所选图像目录中读取 `annotate.py` 生成的 `*.defects.json`，根据 `imagePath` 筛选同侧且有多边形的图像。只有距离标注 JSON 时，请用 `map_side_defects.py --camera right --overlays` 等命令查看命中点。
+
+点云须与位姿共用米制世界坐标系。图像、位姿和内参默认路径与批量映射相同，支持 `--images`、`--poses` 和 `--intrinsics`。手工多边形按亚像素坐标判断，批量距离标注按取整后的像素掩膜判断，两种模式的边界点数量可能不同。
 
 请指定尚不存在的输出目录。每张 PNG 用绿色勾勒标注，用红点显示画面内的投影，包括多边形外的点。`projection.json` 记录匹配帧、时间差、画面内点数、标注内去重点数及各投影点的像素坐标和输入 PLY 序号（从 0 开始）。程序不判断遮挡，标注内点数占画面内点数的比例不能直接衡量标定精度。
 
@@ -134,20 +152,39 @@ COLMAP 的相似变换文件采用 `scale qw qx qy qz tx ty tz` 八项格式，�
 ## 代码结构
 
 ```text
-main.py                  # 参数解析与主程序入口
+main.py                   # 主流程命令入口
+annotate.py               # 图像标注界面
+mesh_annotation/          # 网格标注及激光点导出
+map_defects.py            # 单图手动标注映射，按文件名选择相机
+map_side_defects.py       # 左右相机批量映射，map_left_defects.py 保留旧命令
+project_defects.py        # 投影到带手动标注的侧相机图像
+project_front_defects.py  # 投影到前相机原图或去畸变图
 src/
-  pipeline.py            # 配置、返回结果与三阶段流程编排
-  transformZ.py          # 尺度估计、参考相机对齐、COLMAP 调用与结果验证
-  distance_io.py         # TXT 距离读取及 Excel 到 TXT 的转换
-  colmap_io.py           # COLMAP BIN/TXT 位姿读取、前相机筛选和排序
-  geometry.py            # 四元数、旋转矩阵、相机中心及位姿求逆
-  laser_ply.py           # 雷达扫描读取、位姿匹配、SLERP 插值与点云拼接
-  pointcloud.py          # 体素/SOR/ROR 过滤及彩色 PLY 导出
-  generate_poses.py      # 机间外参读取、位姿计算与 JSON/CSV 导出
-  visualize_poses.py     # 轨迹图与统计导出
+  cli.py                    # 各命令共用选项和侧相机路径规则
+  pipeline.py               # 主流程配置与编排
+  calibration.py            # 侧相机内参、相机组外参和激光外参
+  colmap_io.py              # COLMAP 位姿、针孔内参和稀疏点读取
+  distance_io.py            # 里程表、时间戳及图像记录匹配
+  scale_estimation.py       # 累计轨迹尺度拟合及可选诊断
+  transformZ.py             # 参考相机对齐、COLMAP 调用与验证
+  geometry.py               # 四元数、旋转矩阵、相机中心及位姿求逆
+  laser_ply.py              # 扫描读取、位姿插值与拼接
+  sparse_laser_alignment.py # 稀疏点到平面联合优化
+  pointcloud.py             # 点云过滤、PLY 读写与命中点导出
+  generate_poses.py         # 位姿计算与 JSON/CSV 导出
+  visualize_poses.py        # 轨迹图与统计导出
+  annotations.py            # 手工标注读写和距离标注读取
+  side_camera.py            # 左右相机的时间匹配和镜像投影
+  projection.py             # 前相机投影、深度检查和手工多边形匹配
+  defect_overlays.py        # 距离标注轮廓、像素掩膜和叠加绘制
+  file_io.py                # JSON 读写和结果目录发布
 ```
 
-Python 调用接口：
+主流程使用 `fit_path_scale` 进行全帧累计轨迹拟合。独立诊断接口 `src.scale_estimation.estimate_metric_scale` 可通过 `ScaleFitOptions` 调整异常步长和拟合残差阈值。诊断结果不会自动改变拼接或位姿导出。
+
+在项目根目录运行 `python -m unittest discover -s tests` 可执行回归测试。
+
+### Python 调用接口
 
 ```python
 from pathlib import Path

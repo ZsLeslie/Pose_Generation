@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import shutil
 import tempfile
 import tkinter as tk
@@ -13,17 +11,13 @@ from tkinter import filedialog, messagebox, simpledialog
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
-from src.annotations import FORMAT, Region, read_annotation, valid_polygon
+from src.annotations import Region, read_annotation, save_regions, sidecar, valid_polygon
 
 INK = "#182c40"
 BLUE = "#1264cf"
 PAPER = "#f4f7fb"
 FONT = "Microsoft YaHei UI"
 OUTLINE = "#29f2c2"
-
-
-def sidecar(image_path):
-    return image_path.with_name(image_path.name + ".defects.json")
 
 
 def draw_annotations(image, regions):
@@ -52,30 +46,6 @@ def draw_annotations(image, regions):
         y = max(-top, y - bottom - width - 2)
         draw.text((x, y), text, font=font, fill=OUTLINE, stroke_width=stroke, stroke_fill=INK)
     return preview
-
-
-def save_regions(path, image_path, size, regions):
-    try:
-        image_ref = os.path.relpath(image_path, path.parent)
-    except ValueError:  # Windows paths on different drives
-        image_ref = str(image_path)
-    data = {
-        "format": FORMAT,
-        "imagePath": image_ref,
-        "imageWidth": size[0],
-        "imageHeight": size[1],
-        "shapes": [
-            {"label": region.label, "shape_type": "polygon", "points": region.points}
-            for region in regions
-        ],
-    }
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-    try:
-        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def save_document(path, image_path, image, regions):

@@ -1,16 +1,14 @@
 """Portable annotations and non-overwriting, reproducible PLY exports."""
 
 import hashlib
-import json
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 
-from map_defects import load_laser
-from src.pointcloud import write_ply
+from src.file_io import read_json, result_directory, write_json
+from src.pointcloud import load_laser, write_laser_selection
 
 from .camera import View
 from .glb import Mesh, load_mesh
@@ -47,7 +45,7 @@ FORMAT = "mesh-laser-regions-v1"
 
 
 def restore(path, data):
-    doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    doc = read_json(path)
     if doc["format"] != FORMAT:
         raise ValueError("请选择本程序导出的 annotations.json。")
     for name, source in data.sources.items():
@@ -61,11 +59,6 @@ def restore(path, data):
                         float(item["tolerance_m"]))
         matches.append(data.mapper.match(region))
     return matches
-
-
-def _write_json(path, obj):
-    path.write_text(json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-                    encoding="utf-8")
 
 
 def export(root: Path, data: Dataset, matches):
@@ -88,17 +81,9 @@ def export(root: Path, data: Dataset, matches):
             "laser_vertex_indices_zero_based": m.indices.tolist(),
         } for m in matches],
     }
-    root.mkdir(parents=True, exist_ok=True)
     target = root / datetime.now().strftime("run_%Y%m%d_%H%M%S_%f")
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        staged = Path(tmp) / "result"
-        staged.mkdir()
-        _write_json(staged / "annotations.json", annotations)
-        _write_json(staged / "mapping.json", report)
-        if mask.any():
-            colors = data.colors.copy()
-            colors[mask] = [255, 0, 0]
-            write_ply(data.points, colors, staged / "laser_marked.ply")
-            write_ply(data.points[mask], colors[mask], staged / "defect_laser.ply")
-        staged.rename(target)
+    with result_directory(target) as staged:
+        write_json(staged / "annotations.json", annotations)
+        write_json(staged / "mapping.json", report)
+        write_laser_selection(staged, data.points, data.colors, mask)
     return target

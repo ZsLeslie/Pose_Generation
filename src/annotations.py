@@ -1,8 +1,11 @@
 """Defect polygons in original image pixel coordinates."""
 
-import json
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+
+from .file_io import read_json, write_json
 
 Point = tuple[int, int]
 FORMAT = "defect-regions-v1"
@@ -21,7 +24,7 @@ def valid_polygon(points):
 
 
 def read_annotation(path: Path):
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = read_json(path)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("请选择本工具保存的标注文件。")
     width, height = data["imageWidth"], data["imageHeight"]
@@ -39,3 +42,38 @@ def read_annotation(path: Path):
             raise ValueError("缺陷名称或顶点坐标有误。")
         regions.append(Region(label, points))
     return Path(data["imagePath"]), (width, height), regions
+
+
+def sidecar(image_path):
+    return image_path.with_name(image_path.name + ".defects.json")
+
+
+def save_regions(path, image_path, size, regions):
+    try:
+        image_ref = os.path.relpath(image_path, path.parent)
+    except ValueError:  # Windows paths on different drives
+        image_ref = str(image_path)
+    data = {
+        "format": FORMAT,
+        "imagePath": image_ref,
+        "imageWidth": size[0],
+        "imageHeight": size[1],
+        "shapes": [
+            {"label": region.label, "shape_type": "polygon", "points": region.points}
+            for region in regions
+        ],
+    }
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        write_json(temporary, data)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def read_records(path):
+    records = read_json(path)
+    if not isinstance(records, list):
+        raise ValueError("标注文件应为按距离排列的记录列表。")
+    return records

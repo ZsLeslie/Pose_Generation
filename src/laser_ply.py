@@ -11,11 +11,10 @@ import argparse
 import json
 import logging
 import math
-import re
 import sys
 import tempfile
 from dataclasses import asdict, dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -25,9 +24,14 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import PROJECT_ROOT
+from src.calibration import load_laser_extrinsics
+from src.cli import add_front_options, add_laser_options
 from src.colmap_io import read_front_poses
-from src.distance_io import EXCEL_DISTANCE_SUFFIXES, IMAGE_NAME_HEADERS, iter_excel_distance_rows, read_distances
-from src.geometry import invert_pose, validate_transform
+from src.distance_io import (
+    match_distances, match_record, read_distances, read_image_times, timestamp_from_name, timestamp_seconds,
+)
+from src.file_io import write_json
+from src.geometry import invert_pose
 from src.pointcloud import radius_outlier_filter, statistical_outlier_filter, voxel_downsample, write_ply
 from src.sparse_laser_alignment import align_to_sparse
 
@@ -98,80 +102,12 @@ class ScanFrame:
     intensities: np.ndarray | None
 
 
-def timestamp_seconds(value):
-    """Accept epoch seconds, milliseconds, microseconds or nanoseconds."""
-    value = float(value)
-    if not math.isfinite(value) or value < 0:
-        raise ValueError("Timestamp must be finite and nonnegative")
-    for threshold, divisor in ((1e17, 1e9), (1e14, 1e6), (1e11, 1e3)):
-        if value >= threshold:
-            return value / divisor
-    return value
-
-
-def timestamp_from_name(name):
-    stem = PurePosixPath(name.replace("\\", "/")).stem
-    tokens = re.findall(r"\d+(?:\.\d+)?", stem)
-    if not tokens or len(tokens[-1].split(".")[0]) < 10:
-        raise ValueError(f"No capture timestamp in {name}; supply an Excel time/timestamp column")
-    return timestamp_seconds(tokens[-1])
-
-
-def read_image_times(distance_file):
-    """Excel time is optional; TXT inputs use the capture timestamp in the name."""
-    if Path(distance_file).suffix.lower() not in EXCEL_DISTANCE_SUFFIXES:
-        return {}
-    rows = iter_excel_distance_rows(Path(distance_file))
-    try:
-        for _, values in rows:
-            if not any(value is not None and str(value).strip() for value in values):
-                continue
-            headers = [str(value).strip().lower() for value in values]
-            names = [i for i, value in enumerate(headers) if value in IMAGE_NAME_HEADERS]
-            times = [i for i, value in enumerate(headers) if value in {"time", "timestamp", "timestamp_s", "时间", "时间戳"}]
-            if len(names) != 1 or len(times) != 1:
-                return {}
-            name_column, time_column = names[0], times[0]
-            break
-        else:
-            return {}
-        result = {}
-        for line_number, values in rows:
-            if len(values) <= max(name_column, time_column):
-                continue
-            name, value = values[name_column], values[time_column]
-            if name is None or value is None or str(value).strip() == "":
-                continue
-            try:
-                result[str(name).strip().replace("\\", "/")] = timestamp_seconds(value)
-            except (TypeError, ValueError) as error:
-                raise ValueError(f"{distance_file}:row {line_number}: invalid capture timestamp") from error
-        return result
-    finally:
-        rows.close()
-
-
-def match_record(name, values):
-    normalized = name.replace("\\", "/")
-    if normalized in values:
-        return normalized, values[normalized]
-    matches = [(key, value) for key, value in values.items()
-               if key.rsplit("/", 1)[-1] == normalized.rsplit("/", 1)[-1]]
-    if len(matches) != 1:
-        raise ValueError(f"Missing or ambiguous distance/time record for {name}")
-    return matches[0]
-
-
 def load_pose_anchors(config):
     images, _ = read_front_poses(config.metric_model, config.front_name_pattern, config.front_camera_id)
     distances = read_distances(config.distance_file)
     capture_times = read_image_times(config.distance_file)
-    records, used_names = [], set()
-    for image in images:
-        key, distance = match_record(image.name, distances)
-        if key in used_names:
-            raise ValueError(f"Distance record matches multiple cameras: {key}")
-        used_names.add(key)
+    records = []
+    for image, distance in match_distances(images, distances):
         if capture_times:
             _, timestamp = match_record(image.name, capture_times)
         else:
@@ -271,34 +207,6 @@ def load_scans(path):
     if not records:
         raise ValueError(f"No laser scans in {path}")
     return sorted(records, key=lambda record: (record.timestamp, record.line_number))
-
-
-def load_laser_extrinsics(path=None):
-    """H_front_from_laser maps source-script laser-local coordinates into front."""
-    if path is None:
-        # On this rig, positive scan angles point toward the front camera's left.
-        matrix = np.array([
-            [-1., 0, 0, -0.036],
-            [0, 0, -1, 0.032258],
-            [0, -1, 0, -0.4425],
-            [0, 0, 0, 1],
-        ])
-        return matrix, "built-in mounting with horizontal scan direction verified on dataset 456"
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    storage = cv2.FileStorage(str(path), cv2.FILE_STORAGE_READ)
-    try:
-        if not storage.isOpened():
-            raise ValueError(f"Cannot open laser extrinsics: {path}")
-        if storage.getNode("translation_unit").string() != "m":
-            raise ValueError("Laser extrinsics must declare translation_unit: m")
-        node = storage.getNode("H_front_from_laser")
-        if node.empty():
-            raise ValueError("Laser extrinsics must contain H_front_from_laser")
-        return validate_transform(node.mat(), "H_front_from_laser"), str(path.resolve())
-    finally:
-        storage.release()
 
 
 def select_scan_indices(scans, timestamps, first, second, config, used):
@@ -466,10 +374,8 @@ def stitch_laser_scans(config: LaserConfig) -> LaserResult:
     with tempfile.TemporaryDirectory(prefix="laser_build_", dir=output) as temporary:
         staged = Path(temporary)
         write_ply(points, colors, staged / paths[0].name)
-        (staged / paths[1].name).write_text(json.dumps({"metadata": report, "frames": poses},
-                                                      indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
-        (staged / paths[2].name).write_text(json.dumps(report, indent=2, ensure_ascii=False,
-                                                     allow_nan=False) + "\n", encoding="utf-8")
+        write_json(staged / paths[1].name, {"metadata": report, "frames": poses})
+        write_json(staged / paths[2].name, report)
         if not config.overwrite and any(path.exists() for path in paths):
             raise FileExistsError(f"Laser output files appeared while building: {output}")
         for path in paths:
@@ -482,18 +388,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True, help="Already metric sparse model")
     parser.add_argument("--distance", type=Path, default=PROJECT_ROOT / "distance.xlsx")
-    parser.add_argument("--scan", type=Path, default=PROJECT_ROOT / "scan/scan.json")
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "outputs/laser")
-    parser.add_argument("--laser-extrinsics", type=Path, help="Optional H_front_from_laser OpenCV YAML, in meters")
-    parser.add_argument("--distance-step", type=float, default=0.01, help="Distance grid in meters; 0 selects all unique distances")
-    parser.add_argument("--front-name-pattern", default="front_*")
-    parser.add_argument("--front-camera-id", type=int)
-    parser.add_argument("--front-frame", choices=("work", "capture"), default="work",
-                        help="Front optical frame in which the laser mounting extrinsics are expressed")
-    parser.add_argument("--keep-pose-outliers", action="store_true")
-    parser.add_argument("--sparse-alignment", action=argparse.BooleanOptionalAction,
-                        default=LaserConfig.sparse_alignment,
-                        help="Refine laser extrinsics and range offset using COLMAP points (default: enabled)")
+    add_front_options(parser, name_pattern=LaserConfig.front_name_pattern, frame=LaserConfig.front_frame)
+    add_laser_options(parser, scan=PROJECT_ROOT / "scan/scan.json", distance_step=LaserConfig.distance_step_m,
+                      sparse_alignment=LaserConfig.sparse_alignment)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")

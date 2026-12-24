@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 import math
 import sys
 from pathlib import Path
@@ -20,55 +19,14 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src import PROJECT_ROOT
+from src import ALL_CAMERAS as CSV_CAMERAS, PROJECT_ROOT, RIG_CAMERAS as CAMERAS
+from src.calibration import load_extrinsics
+from src.cli import add_front_options
 from src.colmap_io import (
     ImagePose, make_image_pose, read_exact, read_front_poses, read_images_binary, read_images_text,
 )
-from src.geometry import invert_pose, quaternion_to_rotation, rotation_to_quaternion, validate_transform
-
-
-CAMERAS = ("left", "mid", "right")
-CSV_CAMERAS = ("front", *CAMERAS)
-
-
-def load_extrinsics(path: Path, front_frame: str = "work"):
-    if front_frame not in ("work", "capture"):
-        raise ValueError("front_frame must be work or capture")
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(path)
-    storage = cv2.FileStorage(str(path), cv2.FILE_STORAGE_READ)
-    try:
-        if not storage.isOpened():
-            raise ValueError(f"Cannot open OpenCV YAML: {path}")
-
-        def read_matrix(key):
-            node = storage.getNode(key)
-            if node.empty():
-                raise ValueError(f"Missing extrinsics matrix: {key}")
-            return validate_transform(node.mat(), key)
-
-        unit = storage.getNode("translation_unit").string()
-        if unit != "m":
-            raise ValueError(f"Expected translation_unit: m, got {unit!r}")
-        reference = storage.getNode("reference_camera").string()
-        if reference != "front":
-            raise ValueError(f"Expected reference_camera: front, got {reference!r}")
-        transforms = {camera: read_matrix(f"H_{camera}_from_front") for camera in CAMERAS}
-        # These matrices ALREADY include the YAML's front-work pitch conversion.
-        if front_frame == "capture":
-            work_from_capture = read_matrix("H_front_work_from_front_capture")
-            transforms = {name: matrix @ work_from_capture for name, matrix in transforms.items()}
-        approximate = storage.getNode("extrinsics_approximate")
-        metadata = {
-            "translation_unit": unit, "reference_camera": reference,
-            "front_pose": storage.getNode("front_pose").string(),
-            "extrinsics_approximate": None if approximate.empty() else bool(approximate.real()),
-            "accuracy_note": storage.getNode("accuracy_note").string(),
-        }
-        return transforms, metadata
-    finally:
-        storage.release()
+from src.file_io import write_json
+from src.geometry import invert_pose, quaternion_to_rotation, rotation_to_quaternion
 
 
 def propagate_pose(front_from_world: np.ndarray, camera_from_front_m: np.ndarray,
@@ -123,8 +81,7 @@ def exclude_front_images(images: list[ImagePose], image_names: Collection[str] |
 def save_pose_files(result: dict, output: Path):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    (output / "poses.json").write_text(
-        json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+    write_json(output / "poses.json", result)
     metadata = result["metadata"]
     with (output / "poses.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
@@ -197,9 +154,7 @@ def main(argv=None) -> int:
     parser.add_argument("--meters-per-colmap-unit", type=float,
                         help="Meters per input unit; omission assumes 1 provisionally")
     parser.add_argument("--metric-model", action="store_true", help="Input model is already metric")
-    parser.add_argument("--front-frame", choices=("work", "capture"), default="work")
-    parser.add_argument("--front-name-pattern", default="front_*")
-    parser.add_argument("--front-camera-id", type=int)
+    add_front_options(parser)
     args = parser.parse_args(argv)
     if args.metric_model and args.meters_per_colmap_unit not in (None, 1.0):
         parser.error("--metric-model requires 1 meter per model unit")

@@ -7,7 +7,6 @@ X_new = s * (R_ref @ X_old + t_ref), with output coordinates in meters.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import shutil
 import subprocess
@@ -21,12 +20,15 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.colmap_io import ImagePose, make_image_pose, read_front_poses, read_images_text
+from src.cli import add_alignment_options, add_front_options
+from src.colmap_io import ImagePose, read_front_poses, read_images_text
 from src.distance_io import (
     convert_distance_excel_to_txt,
     iter_excel_distance_rows,
     read_distances,
 )
+from src.file_io import write_json
+from src.scale_estimation import fit_path_scale as estimate_metric_scale
 from src.geometry import (
     camera_center,
     camera_forward_world,
@@ -82,62 +84,6 @@ def find_reference(images: list[ImagePose], requested_name: str | None) -> Image
     return matches[0]
 
 
-def estimate_metric_scale(images, distances: dict[str, float]) -> tuple[float, dict]:
-    """Fit cumulative camera-path chords to cumulative meter readings.
-
-    Every selected front image needs a distance. Unregistered distance rows are
-    ignored. This preserves the previous transformZ least-squares scale fit.
-    """
-    if isinstance(images, dict):
-        images = [make_image_pose(pose["image_id"], pose["camera_id"], name,
-                                  pose["qvec"], pose["tvec"])
-                  for name, pose in images.items()]
-    by_basename = {}
-    for name, distance in distances.items():
-        by_basename.setdefault(name.rsplit("/", 1)[-1], []).append((name, distance))
-    matched, used = [], set()
-    for image in images:
-        normalized = image.name.replace("\\", "/")
-        if normalized in distances:
-            distance_name, distance = normalized, distances[normalized]
-        else:
-            candidates = by_basename.get(normalized.rsplit("/", 1)[-1], [])
-            if len(candidates) != 1:
-                raise ValueError(f"Missing or ambiguous distance for image: {image.name}")
-            distance_name, distance = candidates[0]
-        if distance_name in used:
-            raise ValueError(f"Distance record matches multiple cameras: {distance_name}")
-        if not math.isfinite(distance) or distance < 0:
-            raise ValueError(f"Invalid distance for image: {image.name}")
-        used.add(distance_name)
-        matched.append((distance, image.name, image.center))
-    if len(matched) < 2:
-        raise ValueError("At least two registered front cameras with distances are required")
-    matched.sort(key=lambda item: (item[0], item[1]))
-    centers = np.array([item[2] for item in matched])
-    readings = np.array([item[0] for item in matched])
-    model_path = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(centers, axis=0), axis=1))]
-    meter_path = readings - readings[0]
-    if model_path[-1] <= 1e-12 or meter_path[-1] <= 0:
-        raise ValueError("Camera trajectory and distance range must both be nonzero")
-    scale = float(np.dot(model_path, meter_path) / np.dot(model_path, model_path))
-    if not math.isfinite(scale) or scale <= 0:
-        raise ValueError("Estimated scale must be finite and > 0")
-    residuals = scale * model_path - meter_path
-    return scale, {
-        "scale_meters_per_model_unit": scale,
-        "matched_images": len(matched),
-        "unused_distance_records": len(distances) - len(used),
-        "first_image": matched[0][1], "last_image": matched[-1][1],
-        "first_distance_m": float(readings[0]), "last_distance_m": float(readings[-1]),
-        "model_path_length": float(model_path[-1]),
-        "distance_span_m": float(meter_path[-1]),
-        "fit_rmse_m": float(np.sqrt(np.mean(residuals ** 2))),
-        "fit_max_abs_error_m": float(np.max(np.abs(residuals))),
-        "method": "least_squares_cumulative_camera_path_chords",
-    }
-
-
 def build_world_transform(reference: ImagePose, scale: float) -> np.ndarray:
     if not math.isfinite(scale) or scale <= 0:
         raise ValueError("Scale must be finite and positive")
@@ -177,7 +123,7 @@ def validate_output_path(output: Path, input_model: Path, distance_file: Path):
         raise ValueError(f"Output model path is not a directory: {output}")
 
 
-def verify_alignment(original, transformed, reference, scale, distances):
+def verify_alignment(original, transformed, reference, scale, distances, *, fit_image_names=None):
     after = {image.name: image for image in transformed}
     if set(after) != {image.name for image in original}:
         raise RuntimeError("Transformed model has different registered front images")
@@ -197,11 +143,20 @@ def verify_alignment(original, transformed, reference, scale, distances):
         max_center_error = max(max_center_error, float(np.linalg.norm(actual.center - expected_center)))
     if not np.allclose(after[reference.name].camera_from_world, np.eye(4), atol=1e-6, rtol=0):
         raise RuntimeError("Reference front camera is not the identity pose")
-    verified_scale, _ = estimate_metric_scale(transformed, distances)
+    anchors = transformed
+    if fit_image_names is not None:
+        names = set(fit_image_names)
+        if not names.issubset(after):
+            raise ValueError("Missing scale fit images in transformed model")
+        anchors = [image for image in transformed if image.name in names]
+    verified_scale, _ = estimate_metric_scale(anchors, distances)
     if not np.isclose(verified_scale, 1.0, rtol=1e-6, atol=1e-8):
         raise RuntimeError("Transformed model failed metric scale verification")
-    return {"reference_pose_identity": True, "output_meters_per_unit": verified_scale,
-            "max_camera_center_error_m": max_center_error}
+    result = {"reference_pose_identity": True, "output_meters_per_unit": verified_scale,
+              "max_camera_center_error_m": max_center_error}
+    if fit_image_names is not None:
+        result["scale_fit_images"] = len(anchors)
+    return result
 
 
 def align_model(config: AlignmentConfig) -> AlignmentResult:
@@ -241,8 +196,7 @@ def align_model(config: AlignmentConfig) -> AlignmentResult:
             "length_unit": "m", "world_definition": "X_new = s * (R_ref @ X_old + t_ref)",
             "verification": verify_alignment(images, transformed, reference, scale, distances),
         })
-        (staged / "scale_report.json").write_text(
-            json.dumps(scale_report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
+        write_json(staged / "scale_report.json", scale_report)
         validate_output_path(output_model, input_model, distance_file)
         if output_model.exists():
             if any(output_model.iterdir()) and not config.overwrite:
@@ -257,10 +211,8 @@ def main(argv=None) -> int:
     parser.add_argument("--input", required=True, type=Path, help="Input COLMAP sparse model")
     parser.add_argument("--output", required=True, type=Path, help="Output metric sparse model")
     parser.add_argument("--distance", required=True, type=Path, help="Cumulative meter readings: TXT or Excel")
-    parser.add_argument("--reference-image", help="Reference front image; default: first registered front image")
-    parser.add_argument("--colmap-bin", default="colmap", help="COLMAP executable path or command")
-    parser.add_argument("--front-name-pattern", default="front_*")
-    parser.add_argument("--front-camera-id", type=int)
+    add_alignment_options(parser, colmap_bin=AlignmentConfig.colmap_bin)
+    add_front_options(parser, name_pattern=AlignmentConfig.front_name_pattern, frame=None)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
     try:
