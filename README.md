@@ -16,14 +16,31 @@ python -m pip install -r requirements.txt
 以下命令使用项目现有的 `outputs/456/pipeline/laser/laser.ply` 和 `json/defect_infos_by_distance.json`。每次映射请指定尚不存在的输出目录。
 
 ```powershell
-python map_side_defects.py --camera left  --overlays --output outputs/456/left_defects_02
-python map_side_defects.py --camera right --overlays --output outputs/456/right_defects_02
+python defect_mapping/map_side_defects.py --camera left  --pipeline outputs/456/pipeline --overlays --output outputs/456/left_defects_02
+python defect_mapping/map_side_defects.py --camera right --pipeline outputs/456/pipeline --overlays --output outputs/456/right_defects_02
 ```
 
-| 相机 | 图像目录 | 位姿 | 内参 |
-|---|---|---|---|
-| 左 | `left_images/` | `json/left/poses.json` | `extrinsics/left_camera_intrinsic.yaml` |
-| 右 | `right_images/` | `json/right/poses.json` | `extrinsics/right_camera_intrinsic.yaml` |
+#### map_side_defects.py 参数
+
+所有参数均可选。表中 `<camera>` 为 `left` 或 `right`。默认输入路径以 `--data-root` 为基准，手动传入的相对路径以当前工作目录为基准。
+
+| 参数 | 用途 | 默认值 |
+|---|---|---|
+| `--camera` | 选择左相机 `left` 或右相机 `right` | `left` |
+| `--data-root` | 数据根目录 | 当前工作目录 |
+| `--annotations` | 批量缺陷标注文件 | `json/defect_infos_by_distance.json` |
+| `--images` | 所选相机的图像目录 | `<camera>_images/` |
+| `--poses` | 所选相机的米制位姿文件 | `json/<camera>/poses.json` |
+| `--intrinsics` | 所选相机的内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
+| `--left-intrinsics` | 指定左相机内参，仅限左图 | 未指定 |
+| `--right-intrinsics` | 指定右相机内参，仅限右图 | 未指定 |
+| `--pipeline` | 点云拼接结果目录 | `pipeline/` |
+| `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<pipeline>/laser/laser.ply` |
+| `--output` | 保存结果的新目录 | `<pipeline>` 的上级目录下的 `<camera>_defects/` |
+| `--overlays` | 保存带轮廓和命中点的预览图，无需传值 | 关闭 |
+| `-h`、`--help` | 显示命令帮助并退出 | — |
+
+三个内参选项只能选一个。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。指定 `--pipeline` 不会自动切换位姿文件，如需使用同一次拼接导出的位姿，请同时传入 `--poses`。
 
 点云与位姿必须共用米制世界坐标系。左右图应已去畸变并保留采集时的镜像方向。程序会将投影坐标水平翻转一次，每个像素保留相机前方深度最小的激光点。
 
@@ -34,16 +51,21 @@ python map_side_defects.py --camera right --overlays --output outputs/456/right_
 运行 `python annotate.py` 或双击 `start_annotation.cmd`。打开图像后沿缺陷边缘点击，按 Enter 闭合，按 Ctrl+S 保存标注和预览。以下命令使用一张已有标注的左图。
 
 ```powershell
-python map_defects.py left_images/left_1785227760700.jpg.defects.json --output outputs/single
+python defect_mapping/map_defects.py left_images/left_1785227760700.jpg.defects.json --pipeline outputs/456/pipeline --output outputs/single
 ```
 
 单图脚本根据图像文件名选择相机。前图需要米制 COLMAP 模型和对应深度图。输入格式、深度参数和自检方法见[独立映射工具说明](defect_mapping/README.md)。
 
-如需把生成的缺陷点云投回所有手动标注的左图，运行以下命令。它读取 `left_images/*.defects.json`，输出叠加图和 `projection.json`。
+### 将缺陷点云投回左右图
+
+下面的命令使用上文批量映射生成的点云。指定 `--annotations` 可验证批量标注中的全部左图或右图。
 
 ```powershell
-python project_defects.py outputs/single/defect_laser.ply --images left_images --poses json/left/poses.json --output outputs/left_projection
+python defect_mapping/project_defects.py outputs/456/left_defects_02/defect_laser.ply --camera left --annotations json/defect_infos_by_distance.json --output outputs/left_projection
+python defect_mapping/project_defects.py outputs/456/right_defects_02/defect_laser.ply --camera right --annotations json/defect_infos_by_distance.json --output outputs/right_projection
 ```
+
+省略 `--annotations` 时，程序优先查找所选相机的 `*.defects.json` 手动标注，找不到有效标注时读取默认批量 JSON。输出 PNG 中绿色为标注轮廓，红点为画面内所有投影点，包括轮廓外的点。每帧的坐标和命中统计保存在 `projection.json`。
 
 ## 生成米制点云和位姿
 
@@ -72,7 +94,7 @@ python main.py --output outputs/pipeline
 **使用新生成的结果映射时，同时指定 `--pipeline` 和 `--poses`。** 这样会使用同一次运行生成的点云与位姿。
 
 ```powershell
-python map_side_defects.py --camera right --pipeline outputs/pipeline --poses outputs/pipeline/poses/poses.json --output outputs/right_defects --overlays
+python defect_mapping/map_side_defects.py --camera right --pipeline outputs/pipeline --poses outputs/pipeline/poses/poses.json --output outputs/right_defects --overlays
 ```
 
 ### 常用选项

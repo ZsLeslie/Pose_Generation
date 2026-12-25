@@ -28,11 +28,15 @@ class MappingTests(unittest.TestCase):
             "0 0 1 1 2 3\n0 0 2 4 5 6\n0 0 -1 7 8 9\n", encoding="ascii")
 
     def invoke(self, script, output, *args):
+        projecting = script == "project_defects.py"
         command = [sys.executable, "-E", "-s", str(Path(__file__).with_name(script).resolve()),
-                   "--data-root", str(self.data), "--laser", str(self.laser),
-                   "--output", output, *args]
+                   "--data-root", str(self.data)]
+        if not projecting:
+            command.extend(["--laser", str(self.laser)])
+        command.extend(["--output", output, *args])
         subprocess.run(command, cwd=self.root, check=True)
-        return json.loads((self.root / output / "mapping.json").read_text(encoding="utf-8"))
+        report = "projection.json" if projecting else "mapping.json"
+        return json.loads((self.root / output / report).read_text(encoding="utf-8"))
 
     def annotation(self, image, points):
         path = self.root / "region.json"
@@ -78,6 +82,26 @@ class MappingTests(unittest.TestCase):
                 single = self.invoke("map_defects.py", side + "_single", self.annotation(name, contour))
                 self.assertEqual(single["camera"], side)
                 self.assertEqual(single["regions"][0]["laser_vertex_indices_zero_based"], [0, 1])
+
+                ply = str(self.root / side / "defect_laser.ply")
+                # No manual sidecars yet. Both sides must find the batch annotations.
+                projected = self.invoke("project_defects.py", side + "_projection", ply, "--camera", side)
+                self.assertEqual(projected["camera"], side)
+                self.assertEqual(projected["frame_count"], 1)
+                projected_frame = projected["frames"][0]
+                self.assertEqual(projected_frame["regions"], [{"label": side, "count": 1}])
+                self.assertEqual(projected_frame["projected_points"], [{"vertex_index": 0, "x": x, "y": 3}])
+                self.assertTrue(projected_frame["horizontal_flip"])
+                self.assertTrue((self.root / (side + "_projection") / projected_frame["overlay"]).is_file())
+
+                # A manual sidecar takes precedence and all in-frame depths are retained.
+                (self.root / "region.json").replace(images / (name + ".defects.json"))
+                manual = self.invoke("project_defects.py", side + "_manual", str(self.laser), "--camera", side)
+                self.assertEqual(manual["frames"][0]["regions"], [{"label": "mark", "count": 2}])
+                self.assertEqual(manual["frames"][0]["in_frame_count"], 2)
+                explicit = self.invoke("project_defects.py", side + "_explicit", ply, "--camera", side,
+                                       "--annotations", str(self.data / "json/defect_infos_by_distance.json"))
+                self.assertEqual(explicit["frames"], projected["frames"])
 
     def test_front_depth_selects_near_vertex(self):
         model = self.data / "pipeline/sparse_metric"

@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 Point = tuple[int, int]
 FORMAT = "defect-regions-v1"
 
@@ -18,6 +20,34 @@ def valid_polygon(points):
     if len(set(points)) < 3:
         return False
     return sum(x * v - y * u for (x, y), (u, v) in zip(points, points[1:] + points[:1])) != 0
+
+
+def read_batch(path, camera):
+    records = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(records, list):
+        raise ValueError("标注文件应为按距离排列的记录列表。")
+    annotated = [record for record in records if record[camera]]
+    if not annotated:
+        raise ValueError(f"标注文件中没有 {camera} 相机缺陷。")
+    return annotated
+
+
+def batch_image_name(record, camera):
+    name = record[f"{camera}_image_name"]
+    if (not isinstance(name, str) or Path(name).name != name
+            or not name.lower().startswith(f"{camera}_")):
+        raise ValueError(f"{camera} 图像文件名无效：{name}")
+    return name
+
+
+def read_contour(defect, size):
+    # Exported polygons may end on the outer image edge (e.g. y == height).
+    points = np.asarray(defect["size"]["contour"])
+    if (points.ndim != 2 or points.shape[1] != 2 or points.dtype.kind not in "iu"
+            or (points < 0).any() or (points > size).any()
+            or not valid_polygon(tuple(map(tuple, points.tolist())))):
+        raise ValueError(f"缺陷轮廓无效：{defect['uuid']}")
+    return points.astype(np.int32)
 
 
 def read_annotation(path: Path):
