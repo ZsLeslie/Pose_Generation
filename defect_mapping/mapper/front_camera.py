@@ -4,6 +4,26 @@ import cv2
 import numpy as np
 
 
+def contour_rectifier(calibration, focal, principal, image_size):
+    """Convert raw annotation vertices to the projection model's image coordinates."""
+    if calibration is None:
+        return None
+    if (calibration["image_width"], calibration["image_height"]) != image_size:
+        raise ValueError("前相机标定与图像尺寸不一致。")
+    k = np.asarray(calibration["K"], float)
+    d = np.asarray(calibration["D"], float)
+    target = np.diag([*focal, 1.0])
+    target[:2, 2] = principal
+
+    def rectify(contour):
+        xy = cv2.undistortPointsIter(
+            contour.astype(float)[:, None], k, d, None, target,
+            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30, 1e-7))
+        return np.rint(xy[:, 0]).astype(np.int32)
+
+    return rectify
+
+
 def validate_depth_options(scale, tolerance):
     if not np.isfinite([scale, tolerance]).all() or min(scale, tolerance) <= 0:
         raise ValueError("深度缩放系数和允许的深度差必须为正数。")

@@ -9,19 +9,17 @@ import numpy as np
 from PIL import Image
 
 from .annotations import read_records
-from .paths import add_front_options, parse_dataset_args
-from .colmap_io import load_front_intrinsics, read_front_poses
+from .paths import add_front_options, parse_dataset_args, resolve_front_paths
+from .colmap_io import front_poses_by_name, load_front_intrinsics
 from .overlays import contour_hits, draw_contour, draw_points
 from .file_io import read_json, result_directory, write_json
 from .ply import load_laser
-from .front_camera import check_depth, load_depth, project_laser, project_raw, validate_depth_options
+from .front_camera import (check_depth, contour_rectifier, load_depth, project_laser,
+                           project_raw, validate_depth_options)
 
 
 def load_frames(model, annotations):
-    poses, _ = read_front_poses(model)
-    by_name = {Path(p.name).name: p for p in poses}
-    if len(by_name) != len(poses):
-        raise ValueError("前相机模型中的图像文件名不唯一。")
+    by_name = front_poses_by_name(model)
     records = read_records(annotations)
     labels = {}
     for record in records:
@@ -57,20 +55,9 @@ def render_frame(args, name, pose, defects, points, output, calibration, raw, *,
         consistent = np.zeros(len(ids), dtype=bool)
         consistent[valid], _, _ = check_depth(depth, image.size, xy[valid], z[valid], args.tolerance)
 
-    def rectify(contour):
-        if (calibration["image_width"], calibration["image_height"]) != image.size:
-            raise ValueError(f"标定与图像尺寸不一致：{name}")
-        target = np.diag([*focal, 1.0])
-        target[:2, 2] = principal
-        xy_rect = cv2.undistortPointsIter(
-            contour.astype(float)[:, None], np.asarray(calibration["K"], float),
-            np.asarray(calibration["D"], float), None, target,
-            (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 30, 1e-7))
-        return np.rint(xy_rect[:, 0]).astype(np.int32)
-
     inside_any = np.zeros(len(ids), dtype=bool)
     regions = []
-    transform = rectify if not raw and calibration is not None else None
+    transform = None if raw else contour_rectifier(calibration, focal, principal, image.size)
     for region, contour, inside, _ in contour_hits(defects, image.size, pixels, rectify=transform):
         inside_any |= inside
         region.update(contour=contour.tolist(), count=int(inside.sum()), vertex_indices=ids[inside].tolist())
@@ -142,36 +129,16 @@ def run(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", choices=("left", "right"), default="left",
+    parser.add_argument("--camera", choices=("left", "right", "front"), default="left",
                         help="Source of the world-space defect PLY. Target camera is always front.")
     parser.add_argument("--annotations", type=Path, help="Batch JSON with front_image_name and front contours")
     parser.add_argument("--images", type=Path, help="Front image directory (default: images_undistorted)")
     parser.add_argument("--raw-calibration", type=Path, help="Use original images and labels with this calibration")
-    parser.add_argument("--undistorted", action="store_true", help="Labels are already rectified, skip conversion")
-    parser.add_argument("--annotation-calibration", type=Path,
-                        help="Original calibration for labels (default: calib_front.json next to the image directory)")
     add_front_options(parser)
     args = parse_dataset_args(parser, argv)
-    root = args.data_root
     if args.raw_calibration and (args.undistorted or args.annotation_calibration):
         parser.error("--raw-calibration is only valid for original images")
-    if args.images is None:
-        if args.raw_calibration:
-            args.images = root / "images" if (root / "images").is_dir() else root / "image"
-        else:
-            args.images = root / "images_undistorted"
-    if not (args.raw_calibration or args.undistorted or args.annotation_calibration):
-        args.annotation_calibration = args.images.parent / "calib_front.json"
-
-    # Match task_<id>/images_undistorted to outputs/<id> without guessing among runs.
-    base = root
-    task = args.images.parent.name
-    if task.startswith("task_") and task[5:].isdecimal():
-        candidate = root / "outputs" / task[5:]
-        if candidate.is_dir():
-            base = candidate
-    args.model = args.model or base / "pipeline/sparse_metric"
-    args.annotations = args.annotations or root / "json/defect_infos_by_distance_labeled.json"
+    base = resolve_front_paths(args, raw=bool(args.raw_calibration))
     if args.laser is None:
         args.laser = base / f"{args.camera}_defects/defect_laser.ply"
         legacy = base / "defects" / args.camera / "defect_laser.ply"
@@ -179,8 +146,9 @@ def parse_args(argv=None):
             args.laser = legacy
 
     if args.output is None:
-        prefix = "" if args.camera == "left" else f"{args.camera}_"
-        args.output = base / (prefix + ("front_projection_raw" if args.raw_calibration else "front_projection"))
+        folder = {"left": "front_projection", "right": "right_front_projection",
+                  "front": "front_defects_projection"}[args.camera]
+        args.output = base / (folder + ("_raw" if args.raw_calibration else ""))
     return args
 
 

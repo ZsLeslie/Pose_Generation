@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from matplotlib.path import Path as Polygon
 
-from .geometry import validate_transform
+from .geometry import nearest_pixel_indices, validate_transform
 
 
 def timestamp_seconds(value):
@@ -89,10 +89,7 @@ def project_side_points(image_name, image_size, laser, *, poses_path, intrinsics
         ids, xy = ids[in_frame], xy[in_frame]
     if nearest_per_pixel:
         xy = xy.astype(np.int32)
-        pixel = xy[:, 1] * image_size[0] + xy[:, 0]
-        order = np.lexsort((camera[ids, 2], pixel))
-        _, first = np.unique(pixel[order], return_index=True)
-        keep = order[first]
+        keep = nearest_pixel_indices(xy, camera[ids, 2], image_size[0])
         ids, xy = ids[keep], xy[keep]
     details = {
         "camera": side, "method": "direct_projection", "horizontal_flip": True,

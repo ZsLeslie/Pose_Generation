@@ -10,7 +10,7 @@ import cv2
 from PIL import Image, ImageDraw
 
 from .annotations import Region, batch_image_name, read_annotation, read_batch, read_contour
-from .paths import add_side_args, resolve_side_paths
+from .paths import add_camera_args, resolve_side_paths
 from .ply import load_laser
 from .side_camera import match_side_regions, project_side_points
 
@@ -102,7 +102,7 @@ def run(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    add_side_args(parser)
+    add_camera_args(parser, ("left", "right"))
     parser.add_argument("laser", type=Path, help="ASCII defect_laser.ply from defect_mapping")
     parser.add_argument("--data-root", type=Path, default=Path.cwd(), help="Dataset directory for default paths")
     parser.add_argument("--annotations", type=Path,

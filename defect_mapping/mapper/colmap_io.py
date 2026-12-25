@@ -114,6 +114,14 @@ def read_front_poses(model: Path, name_pattern="front_*", camera_id=None):
     return sorted(images, key=lambda image: (natural_key(image.name), image.image_id)), source
 
 
+def front_poses_by_name(model):
+    poses, _ = read_front_poses(model)
+    by_name = {Path(p.name).name: p for p in poses}
+    if len(by_name) != len(poses):
+        raise ValueError("前相机模型中的图像文件名不唯一。")
+    return by_name
+
+
 def load_front_intrinsics(model, target_id, image_size):
     with (model / "cameras.bin").open("rb") as stream:
         count, = struct.unpack("<Q", read_exact(stream, 8))

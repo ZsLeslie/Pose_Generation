@@ -3,6 +3,14 @@
 import numpy as np
 
 
+def nearest_pixel_indices(pixels, z, width):
+    """Return one index per pixel in raster order, preferring the smallest camera Z."""
+    pixel = pixels[:, 1] * width + pixels[:, 0]
+    order = np.lexsort((z, pixel))
+    _, first = np.unique(pixel[order], return_index=True)
+    return order[first]
+
+
 def quaternion_to_rotation(qvec: np.ndarray) -> np.ndarray:
     qvec = np.asarray(qvec, dtype=float)
     norm = np.linalg.norm(qvec)

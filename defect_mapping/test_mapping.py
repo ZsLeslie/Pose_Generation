@@ -72,7 +72,7 @@ class MappingTests(unittest.TestCase):
                 region = {"uuid": side, "score": 1, "fault_type": 0, "size": {"contour": contour}}
                 records = [{side: [region], f"{side}_image_name": name, "distance": 0}]
                 (self.data / "json/defect_infos_by_distance.json").write_text(json.dumps(records))
-                report = self.invoke("map_side_defects.py", side, "--camera", side, "--overlays")
+                report = self.invoke("map_defects.py", side, "--camera", side, "--overlays")
                 match = report["frames"][0]["regions"][0]
                 self.assertEqual(match["pixels_xy"], [[x, 3]])
                 self.assertEqual(match["laser_vertex_indices_zero_based"], [0])
@@ -104,6 +104,48 @@ class MappingTests(unittest.TestCase):
         (model / "images.txt").write_text("1 1 0 0 0 0 0 0 1 front_1.jpg\n\n")
         (self.data / "depth").mkdir()
         cv2.imencode(".png", np.full((7, 9), 1000, np.uint16))[1].tofile(self.data / "depth/front_1.png")
+
+    def test_front_mapping_depth_and_vertex_order(self):
+        self.prepare_front_model(self.data / "pipeline/sparse_metric")
+        images = self.data / "images_undistorted"
+        images.mkdir()
+        Image.new("RGB", (9, 7)).save(images / "front_1.jpg")
+        (self.data / "calib_front.json").write_text(json.dumps({
+            "image_width": 9, "image_height": 7,
+            "K": [[2, 0, 2], [0, 2, 3], [0, 0, 1]], "D": [0, 0, 0, 0, 0],
+        }))
+        # Both positive depths project to (6, 3) on the right of the optical axis.
+        text = self.laser.read_text().split("end_header")[0]
+        self.laser.write_text(text + "end_header\n1 0 1 1 2 3\n2 0 2 4 5 6\n0 0 -1 7 8 9\n")
+        defect = {"uuid": "a", "score": 1, "fault_type": 2,
+                  "size": {"contour": [[3, 2], [5, 2], [5, 4], [3, 4]]}}
+        (self.data / "json").mkdir()
+        (self.data / "json/defect_infos_by_distance_labeled.json").write_text(json.dumps([
+            {"front_image_name": "front_1.jpg", "distance": 12, "front": [defect, dict(defect, uuid="b")]},
+            {"front_image_name": "front_2.jpg", "front": []},
+        ]))
+        report = self.invoke("map_defects.py", "nearest", "--camera", "front", "--overlays")
+        self.assertEqual(report["camera"], "front")
+        self.assertFalse(report["horizontal_flip"])
+        self.assertEqual(report["frame_count"], 1)
+        self.assertEqual(report["matched_region_count"], 2)
+        self.assertEqual(report["matched_laser_count"], 1)
+        for region in report["frames"][0]["regions"]:
+            self.assertEqual(region["pixels_xy"], [[6, 3]])
+            self.assertEqual(region["laser_vertex_indices_zero_based"], [0])
+        self.assertTrue((self.root / "nearest/overlays/front_1.jpg").is_file())
+
+        depth = self.data / "depth"
+        cv2.imencode(".png", np.full((7, 9), 2000, np.uint16))[1].tofile(depth / "front_1.png")
+        filtered = self.invoke("map_defects.py", "filtered", "--camera", "front", "--depth-dir", str(depth))
+        self.assertEqual(filtered["frames"][0]["regions"][0]["laser_vertex_indices_zero_based"], [1])
+        marked = np.loadtxt(self.root / "filtered/laser_marked.ply", skiprows=10)
+        np.testing.assert_array_equal(marked[:, 3:], [[1, 2, 3], [255, 0, 0], [7, 8, 9]])
+        subset = np.loadtxt(self.root / "filtered/defect_laser.ply", skiprows=10, ndmin=2)
+        np.testing.assert_array_equal(subset, marked[[1]])
+        direct = self.invoke("map_defects.py", "rectified", "--camera", "front", "--undistorted")
+        self.assertEqual(direct["matched_laser_count"], 0)
+        self.assertFalse((self.root / "rectified/defect_laser.ply").exists())
 
     def test_front_projection_in_raw_and_rectified_coordinates(self):
         self.prepare_front_model(self.data / "pipeline/sparse_metric")
@@ -177,6 +219,19 @@ class MappingTests(unittest.TestCase):
         report = json.loads((base / "front_projection/projection.json").read_text(encoding="utf-8"))
         self.assertEqual(Path(report["laser"]), laser.resolve())
         self.assertEqual(report["frames"][0]["regions"][0]["contour"], [[2, 2], [7, 2], [7, 5], [2, 5]])
+        complete = base / "pipeline/laser/laser.ply"
+        complete.parent.mkdir()
+        laser.rename(complete)
+        args = ["--camera", "front", "--images", str(images)]
+        subprocess.run([sys.executable, str(script.with_name("map_defects.py")), *args], cwd=self.data, check=True)
+        mapping = json.loads((base / "front_defects/mapping.json").read_text(encoding="utf-8"))
+        self.assertEqual(Path(mapping["laser"]), complete.resolve())
+        self.assertEqual(mapping["frames"][0]["regions"][0]["contour"],
+                         report["frames"][0]["regions"][0]["contour"])
+        subprocess.run([sys.executable, str(script), *args], cwd=self.data, check=True)
+        check = json.loads((base / "front_defects_projection/projection.json").read_text(encoding="utf-8"))
+        self.assertEqual(check["source_camera"], "front")
+        self.assertEqual(check["hit_region_count"], 1)
         self.assertEqual(json.loads(labels.read_text())[0]["front"][0]["size"]["contour"], contour)
 
 

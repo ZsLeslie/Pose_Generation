@@ -11,33 +11,42 @@ python -m pip install -r requirements.txt
 python test_mapping.py
 ```
 
-## 批量映射左右图
+## 左、右、前相机批量映射
 
-以下示例假设数据放在上一级目录，点云为 `../outputs/456/pipeline/laser/laser.ply`。独立使用时按实际位置修改路径。每次运行请指定新输出目录。
+以下示例在本文件夹内运行，数据根目录为上一级目录。每次选择一个相机，请按实际位置修改路径。
 
 ```powershell
-python map_side_defects.py --camera right --data-root .. --laser ../outputs/456/pipeline/laser/laser.ply --output results/right --overlays
-python map_side_defects.py --camera left  --data-root .. --laser ../outputs/456/pipeline/laser/laser.ply --output results/left  --overlays
+python map_defects.py --camera left  --data-root .. --laser ../outputs/456/pipeline/laser/laser.ply --output results/left  --overlays
+python map_defects.py --camera right --data-root .. --laser ../outputs/456/pipeline/laser/laser.ply --output results/right --overlays
+python map_defects.py --camera front --data-root .. --images D:/Data/CarData/task_456/images_undistorted --depth-dir ../depth --overlays
 ```
 
-### map_side_defects.py 参数
+### map_defects.py 参数
 
-所有参数均可选。表中 `<camera>` 为 `left` 或 `right`。默认输入路径以 `--data-root` 为基准，手动传入的相对路径以当前工作目录为基准。
+所有参数均可选。默认路径相对于 `--data-root`，显式指定的相对路径从当前工作目录解析。`<base>` 默认为数据根目录。前图位于 `task_<数字>/images_undistorted/` 且 `<data-root>/outputs/<数字>/` 存在时，前相机使用该输出目录作为 `<base>`。
 
 | 参数 | 用途 | 默认值 |
 |---|---|---|
-| `--camera` | 选择左相机 `left` 或右相机 `right` | `left` |
+| `--camera` | 标注来源，可选 `left`、`right`、`front` | `left` |
 | `--data-root` | 数据根目录 | 当前工作目录 |
-| `--annotations` | 批量缺陷标注文件 | `json/defect_infos_by_distance.json` |
-| `--images` | 所选相机的图像目录 | `<camera>_images/` |
-| `--poses` | 所选相机的米制位姿文件 | `json/<camera>/poses.json` |
-| `--intrinsics` | 所选相机的内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
-| `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<data-root>/pipeline/laser/laser.ply` |
-| `--output` | 保存结果的新目录 | `<data-root>/<camera>_defects/` |
-| `--overlays` | 保存带轮廓和命中点的预览图，无需传值 | 关闭 |
+| `--annotations` | 批量标注 JSON | 左右用 `json/defect_infos_by_distance.json`，前图用 `json/defect_infos_by_distance_labeled.json` |
+| `--images` | 去畸变图像目录 | 左右用 `<camera>_images/`，前图用 `images_undistorted/` |
+| `--laser` | 完整激光点云，ASCII XYZ/RGB 格式 | `<base>/pipeline/laser/laser.ply` |
+| `--output` | 尚不存在的输出目录 | `<base>/<camera>_defects/` |
+| `--overlays` | 生成带轮廓和命中点的预览图 | 关闭 |
+| `--poses` | 左右相机米制位姿 | `json/<camera>/poses.json` |
+| `--intrinsics` | 左右相机内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
+| `--model` | 前相机米制 COLMAP 模型，提供位姿和针孔内参 | `<base>/pipeline/sparse_metric/` |
+| `--annotation-calibration` | 前图原始标定，用于转换标注轮廓 | 图像目录上一级的 `calib_front.json` |
+| `--undistorted` | 前图标注已去畸变时跳过轮廓转换 | 关闭 |
+| `--depth-dir` | 前图深度筛选，读取与图像同名的单通道 16 位 PNG | 关闭 |
+| `--depth-scale` | 前图深度值除以此系数换算为米 | `1000` |
+| `--tolerance` | 前图深度筛选允许的最大相机 Z 深度差，单位为米 | `0.10` |
 | `-h`、`--help` | 显示命令帮助并退出 | — |
 
-程序根据 `--camera` 自动选择内参。使用自定义标定文件时，请用 `--intrinsics` 指定该相机的 YAML 文件。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
+点云和位姿须共用米制世界坐标系。左右图保留采集时的镜像方向，程序将投影坐标水平翻转一次。左图目录或位姿文件缺失时分别回退到 `images/` 和 `json/poses.json`。
+
+前相机按 `front_image_name` 匹配 COLMAP 位姿，不做水平翻转。默认将 `front[].size.contour` 从原图转换到去畸变图，原始 JSON 保持不变。指定 `--depth-dir` 后，先剔除深度无效或深度差超限的点。三个相机均按像素保留相机前方最近的点，输出点云按原始顶点索引去重。
 
 批量标注为 JSON 数组。每条记录包含 `distance` 和所选相机的图像名、缺陷列表，例如 `right_image_name` 和 `right`。每个缺陷包含 `uuid`、`fault_type`、`score`、`size.contour`。轮廓用原图整数像素 `[x, y]` 表示，空缺陷列表会跳过。
 
@@ -79,7 +88,7 @@ python project_front_defects.py --data-root .. --images D:/Data/CarData/task_456
 
 | 参数 | 用途与默认值 |
 |---|---|
-| `--camera` | 缺陷点云来源，`left`（默认）或 `right`，目标为前相机 |
+| `--camera` | 缺陷点云来源，可选 `left`（默认）、`right`、`front`，目标为前相机 |
 | `--data-root` | 默认当前工作目录。显式传入的相对路径从当前工作目录解析 |
 | `--laser` | 默认 `<base>/<camera>_defects/defect_laser.ply`，缺失时查找 `<base>/defects/<camera>/defect_laser.ply` |
 | `--model` | 默认 `<base>/pipeline/sparse_metric`，需提供 `cameras.bin` 和 `images.bin` 或 `images.txt`，支持 PINHOLE 与 SIMPLE_PINHOLE |
@@ -90,7 +99,7 @@ python project_front_defects.py --data-root .. --images D:/Data/CarData/task_456
 | `--raw-calibration` | 显式传入原始标定 JSON 切换到原图模式。使用原图标注，图像目录默认查找 `<data-root>/images/` 或 `image/`。不能与以上两个标定选项同用 |
 | `--depth-dir` | 可选。为每张前图提供同名的单通道 16 位 PNG 深度图 |
 | `--depth-scale`、`--tolerance` | 深度像素值除以缩放系数（默认 1000）换算为米。允许的相机 Z 深度差默认 0.10 米 |
-| `--output` | 默认为 `<base>/front_projection/`，原图模式为 `<base>/front_projection_raw/`。右侧来源加 `right_` 前缀。目录已存在时需指定新目录 |
+| `--output` | 默认在 `<base>` 下，左、右、前来源分别为 `front_projection/`、`right_front_projection/`、`front_defects_projection/`。原图模式加 `_raw` 后缀。目录已存在时需指定新目录 |
 | `-h`、`--help` | 查看参数并退出 |
 
 图像尺寸须与模型一致。原图按畸变模型投影，深度始终在去畸变坐标系中采样。仅落在原图视野内、超出去畸变视野的点只出现在直接投影结果中。
