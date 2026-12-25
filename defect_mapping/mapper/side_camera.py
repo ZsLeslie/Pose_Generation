@@ -117,12 +117,3 @@ def match_side_regions(regions, ids, xy):
             "median_abs_depth_difference_m": None,
         })
     return ids[selected], results
-
-
-def map_side_regions(image_name, image_size, regions, laser, *, poses_path, intrinsics_path):
-    """Return laser indices, per-region matches and projection metadata."""
-    ids, xy, details = project_side_points(
-        image_name, image_size, laser, poses_path=poses_path, intrinsics_path=intrinsics_path)
-    indices, results = match_side_regions(regions, ids, xy)
-    details.update(depth=None, depth_size=None, depth_scale=None, depth_tolerance_m=None)
-    return indices, results, details

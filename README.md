@@ -45,16 +45,6 @@ python defect_mapping/map_side_defects.py --camera right --laser outputs/456/pip
 
 在 CloudCompare 中打开 `laser_marked.ply` 查看标红的缺陷，或打开 `defect_laser.ply` 单独查看命中点。`mapping.json` 记录各缺陷对应的像素和原始点云索引。`--overlays` 会在 `overlays/` 下生成带绿色轮廓和红色投影点的预览图。
 
-### 手动标注与单图映射
-
-运行 `python annotate.py` 或双击 `start_annotation.cmd`。打开图像后沿缺陷边缘点击，按 Enter 闭合，按 Ctrl+S 保存标注和预览。以下命令使用一张已有标注的左图。
-
-```powershell
-python defect_mapping/map_defects.py left_images/left_1785227760700.jpg.defects.json --laser outputs/456/pipeline/laser/laser.ply --output outputs/single
-```
-
-单图脚本根据图像文件名选择相机。前图需要米制 COLMAP 模型和对应深度图。输入格式、深度参数和自检方法见[独立映射工具说明](defect_mapping/README.md)。
-
 ### 将缺陷点云投回左右图
 
 下面的命令使用上文批量映射生成的点云。指定 `--annotations` 可验证批量标注中的全部左图或右图。
@@ -65,6 +55,8 @@ python defect_mapping/project_defects.py outputs/456/right_defects_02/defect_las
 ```
 
 省略 `--annotations` 时，程序优先查找所选相机的 `*.defects.json` 手动标注，找不到有效标注时读取默认批量 JSON。输出 PNG 中绿色为标注轮廓，红点为画面内所有投影点，包括轮廓外的点。每帧的坐标和命中统计保存在 `projection.json`。
+
+如需手动标注用于投影验证，运行 `python annotate.py` 或双击 `start_annotation.cmd`。打开图像后沿缺陷边缘点击，按 Enter 闭合，按 Ctrl+S 保存标注和预览。
 
 ### 将缺陷点云投到前相机图像
 

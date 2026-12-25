@@ -114,15 +114,6 @@ def read_front_poses(model: Path, name_pattern="front_*", camera_id=None):
     return sorted(images, key=lambda image: (natural_key(image.name), image.image_id)), source
 
 
-def load_camera(model, image_name, image_size):
-    poses, _ = read_front_poses(model, name_pattern="*")
-    matches = [pose for pose in poses if Path(pose.name).name == image_name]
-    if len(matches) != 1:
-        raise ValueError(f"模型中找不到唯一对应的相机位姿：{image_name}")
-    pose = matches[0]
-    return pose, *load_front_intrinsics(model, pose.camera_id, image_size)
-
-
 def load_front_intrinsics(model, target_id, image_size):
     with (model / "cameras.bin").open("rb") as stream:
         count, = struct.unpack("<Q", read_exact(stream, 8))

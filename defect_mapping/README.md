@@ -43,18 +43,6 @@ python map_side_defects.py --camera left  --data-root .. --laser ../outputs/456/
 
 批量标注为 JSON 数组。每条记录包含 `distance` 和所选相机的图像名、缺陷列表，例如 `right_image_name` 和 `right`。每个缺陷包含 `uuid`、`fault_type`、`score`、`size.contour`。轮廓用原图整数像素 `[x, y]` 表示，空缺陷列表会跳过。
 
-## 单图映射
-
-`map_defects.py` 读取 `defect-regions-v1` 格式的手动标注，无需加载原图。
-
-```powershell
-python map_defects.py ../left_images/left_1785227760700.jpg.defects.json --data-root .. --laser ../outputs/456/pipeline/laser/laser.ply --output results/single
-```
-
-- **左图和右图**按文件名前缀选择相机，保留投影落入多边形的所有点。左图用 `--poses` 和 `--left-intrinsics`，右图用 `--right-poses` 和 `--right-intrinsics`。
-- **前图**使用 `--model` 指定米制 COLMAP 模型目录，默认为 `<data-root>/pipeline/sparse_metric/`。目录中需包含 `images.bin` 或 `images.txt` 及 `cameras.bin`，支持 PINHOLE 和 SIMPLE_PINHOLE。深度图默认为 `<data-root>/depth/<图像主名>.png`，须为单通道 16 位。默认将深度值除以 1000 换算为米，允许的相机 Z 深度差为 0.10 米。可用 `--depth-dir`、`--depth-scale`、`--tolerance` 调整。
-- 单图模式优先读取 `<data-root>/pipeline/laser_corrected/laser.ply`，缺失时使用 `<data-root>/pipeline/laser/laser.ply`。指定 `--laser` 可直接选择点云。 省略 `--output` 时，结果写入 `<data-root>/defects/<图像主名>/`。
-
 ## 将缺陷点云投回左右图
 
 `project_defects.py` 接收一个已有的缺陷 PLY，将其投到所选相机的标注图像。下面的命令使用上文批量映射的结果。
@@ -122,5 +110,5 @@ python project_front_defects.py --data-root .. --images D:/Data/CarData/task_456
 ## 输出
 
 - `mapping.json` 记录各区域的命中点。批量结果中，`pixels_xy[i]` 对应 `laser_vertex_indices_zero_based[i]` 指定的输入顶点，编号从 0 开始。重叠区域分别记录。
-- 有命中时生成标红的完整点云 `laser_marked.ply` 和去重后的缺陷点云 `defect_laser.ply`。前图有可用深度样本时另存 `defect_depth.ply`。
+- 有命中时生成标红的完整点云 `laser_marked.ply` 和去重后的缺陷点云 `defect_laser.ply`。
 - 批量运行加 `--overlays` 后，`overlays/` 保存绿色缺陷轮廓和红色命中点的预览图。
