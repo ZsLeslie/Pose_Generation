@@ -7,9 +7,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
-from .annotations import batch_image_name, read_batch, read_contour
+from .annotations import batch_image_name, read_batch
+from .overlays import contour_hits, draw_contour, draw_points
 from .paths import add_side_args, parse_dataset_args, resolve_side_paths
 from .ply import load_laser, write_ply
 from .side_camera import project_side_points
@@ -23,30 +24,22 @@ def map_frame(record, points, selected, args, overlays):
     ids, pixels, details = project_side_points(
         name, size, points, poses_path=args.poses, intrinsics_path=args.intrinsics,
         nearest_per_pixel=True)
-    mask = np.zeros(size[::-1], dtype=np.uint8)
     matched = np.zeros(len(ids), dtype=bool)
     regions = []
-    for defect in record[args.camera]:
-        contour = read_contour(defect, size)
-        mask.fill(0)
-        cv2.fillPoly(mask, [contour], 1)
-        inside = mask[pixels[:, 1], pixels[:, 0]].astype(bool)
+    for region, contour, inside, area in contour_hits(record[args.camera], size, pixels):
         matched |= inside
         regions.append({
-            "uuid": defect["uuid"], "fault_type": defect["fault_type"], "score": defect["score"],
-            "mask_pixel_count": cv2.countNonZero(mask),
+            **region, "mask_pixel_count": area,
             "matched_laser_count": int(inside.sum()),
             "laser_vertex_indices_zero_based": ids[inside].tolist(),
             "pixels_xy": pixels[inside].tolist(),
         })
         if preview is not None:
-            ImageDraw.Draw(preview).polygon(contour.ravel().tolist(), outline="#00ff99", width=4)
+            draw_contour(preview, contour)
     # Preserve all region memberships but write each original vertex only once.
     selected[ids[matched]] = True
     if preview is not None:
-        draw = ImageDraw.Draw(preview)
-        for x, y in pixels[matched].tolist():
-            draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill="#ff3030", outline="black")
+        draw_points(preview, pixels[matched])
         preview.save(overlays / name, quality=92)
     return {
         "image": name, "image_size": size, "distance": record["distance"],
@@ -95,16 +88,16 @@ def run(args):
           f"{count}/{len(points)} unique laser points. Output: {args.output}")
 
 
-def parse_args(argv=None, *, default_root=None, default_pipeline="pipeline"):
+def parse_args(argv=None, *, default_root=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_side_args(parser)
     parser.add_argument("--annotations", type=Path, help="Batch JSON with per-camera contour lists")
     parser.add_argument("--overlays", action="store_true", help="Draw contours and matching pixels on images")
-    args = parse_dataset_args(parser, argv, default_root, default_pipeline)
+    args = parse_dataset_args(parser, argv, default_root)
     resolve_side_paths(parser, args)
     args.annotations = args.annotations or args.data_root / "json/defect_infos_by_distance.json"
-    args.laser = args.laser or args.pipeline / "laser/laser.ply"
-    args.output = args.output or args.pipeline.parent / f"{args.camera}_defects"
+    args.laser = args.laser or args.data_root / "pipeline/laser/laser.ply"
+    args.output = args.output or args.data_root / f"{args.camera}_defects"
     return args
 
 

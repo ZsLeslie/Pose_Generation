@@ -33,13 +33,17 @@ def resolve_side_paths(parser, args):
                        or root / f"extrinsics/{side}_camera_intrinsic.yaml")
 
 
-def parse_dataset_args(parser, argv, default_root, default_pipeline):
+def parse_dataset_args(parser, argv, default_root=None):
     parser.add_argument("--data-root", type=Path, default=default_root or Path.cwd(),
                         help="Dataset directory used for default paths")
-    parser.add_argument("--pipeline", type=Path, help="Directory containing laser/ and sparse_metric/")
     parser.add_argument("--laser", type=Path, help="Override the ASCII XYZ/RGB PLY")
     parser.add_argument("--output", type=Path, help="New output directory")
-    args = parser.parse_args(argv)
-    if args.pipeline is None:
-        args.pipeline = args.data_root / default_pipeline
-    return args
+    return parser.parse_args(argv)
+
+
+def add_front_options(parser):
+    parser.add_argument("--model", type=Path,
+                        help="Metric COLMAP model directory (default: <data-root>/pipeline/sparse_metric)")
+    parser.add_argument("--depth-dir", type=Path, help="Front depth PNG directory")
+    parser.add_argument("--depth-scale", type=float, default=1000.0)
+    parser.add_argument("--tolerance", type=float, default=0.10, help="Maximum camera Z difference in meters")

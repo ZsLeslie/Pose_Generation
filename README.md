@@ -16,8 +16,8 @@ python -m pip install -r requirements.txt
 以下命令使用项目现有的 `outputs/456/pipeline/laser/laser.ply` 和 `json/defect_infos_by_distance.json`。每次映射请指定尚不存在的输出目录。
 
 ```powershell
-python defect_mapping/map_side_defects.py --camera left  --pipeline outputs/456/pipeline --overlays --output outputs/456/left_defects_02
-python defect_mapping/map_side_defects.py --camera right --pipeline outputs/456/pipeline --overlays --output outputs/456/right_defects_02
+python defect_mapping/map_side_defects.py --camera left  --laser outputs/456/pipeline/laser/laser.ply --overlays --output outputs/456/left_defects_02
+python defect_mapping/map_side_defects.py --camera right --laser outputs/456/pipeline/laser/laser.ply --overlays --output outputs/456/right_defects_02
 ```
 
 #### map_side_defects.py 参数
@@ -34,13 +34,12 @@ python defect_mapping/map_side_defects.py --camera right --pipeline outputs/456/
 | `--intrinsics` | 所选相机的内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
 | `--left-intrinsics` | 指定左相机内参，仅限左图 | 未指定 |
 | `--right-intrinsics` | 指定右相机内参，仅限右图 | 未指定 |
-| `--pipeline` | 点云拼接结果目录 | `pipeline/` |
-| `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<pipeline>/laser/laser.ply` |
-| `--output` | 保存结果的新目录 | `<pipeline>` 的上级目录下的 `<camera>_defects/` |
+| `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<data-root>/pipeline/laser/laser.ply` |
+| `--output` | 保存结果的新目录 | `<data-root>/<camera>_defects/` |
 | `--overlays` | 保存带轮廓和命中点的预览图，无需传值 | 关闭 |
 | `-h`、`--help` | 显示命令帮助并退出 | — |
 
-三个内参选项只能选一个。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。指定 `--pipeline` 不会自动切换位姿文件，如需使用同一次拼接导出的位姿，请同时传入 `--poses`。
+三个内参选项只能选一个。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
 
 点云与位姿必须共用米制世界坐标系。左右图应已去畸变并保留采集时的镜像方向。程序会将投影坐标水平翻转一次，每个像素保留相机前方深度最小的激光点。
 
@@ -51,7 +50,7 @@ python defect_mapping/map_side_defects.py --camera right --pipeline outputs/456/
 运行 `python annotate.py` 或双击 `start_annotation.cmd`。打开图像后沿缺陷边缘点击，按 Enter 闭合，按 Ctrl+S 保存标注和预览。以下命令使用一张已有标注的左图。
 
 ```powershell
-python defect_mapping/map_defects.py left_images/left_1785227760700.jpg.defects.json --pipeline outputs/456/pipeline --output outputs/single
+python defect_mapping/map_defects.py left_images/left_1785227760700.jpg.defects.json --laser outputs/456/pipeline/laser/laser.ply --output outputs/single
 ```
 
 单图脚本根据图像文件名选择相机。前图需要米制 COLMAP 模型和对应深度图。输入格式、深度参数和自检方法见[独立映射工具说明](defect_mapping/README.md)。
@@ -66,6 +65,20 @@ python defect_mapping/project_defects.py outputs/456/right_defects_02/defect_las
 ```
 
 省略 `--annotations` 时，程序优先查找所选相机的 `*.defects.json` 手动标注，找不到有效标注时读取默认批量 JSON。输出 PNG 中绿色为标注轮廓，红点为画面内所有投影点，包括轮廓外的点。每帧的坐标和命中统计保存在 `projection.json`。
+
+### 将缺陷点云投到前相机图像
+
+使用 [project_front_defects.py](defect_mapping/project_front_defects.py) 验证左右相机提取的缺陷点。这里的 `--camera` 指点云来源，目标始终为前相机，投影不做水平翻转。
+
+前相机默认使用去畸变图和 COLMAP 针孔模型。程序从图像目录的上一级读取 `calib_front.json`，将 `json/defect_infos_by_distance_labeled.json` 中的前图轮廓转换到去畸变图上，原标注文件保持不变。
+
+本机任务 456 已有左侧缺陷点云，在项目根目录运行即可。
+
+```powershell
+python defect_mapping/project_front_defects.py --images D:/Data/CarData/task_456/images_undistorted
+```
+
+程序根据 `task_456` 找到 `outputs/456/` 下的模型和左侧点云，结果写入 `outputs/456/front_projection/`。需要深度筛选时追加 `--depth-dir depth`。使用上文生成的右侧点云时追加 `--camera right --laser outputs/456/right_defects_02/defect_laser.ply`。完整参数和报告字段见[前相机投影说明](defect_mapping/README.md#前相机投影)。
 
 ## 生成米制点云和位姿
 
@@ -91,10 +104,10 @@ python main.py --output outputs/pipeline
 | `poses/` | 前、左、中、右四相机的 `poses.json` 和 `poses.csv` |
 | `pipeline_report.json` | 输入路径、参考帧、尺度和各阶段统计 |
 
-**使用新生成的结果映射时，同时指定 `--pipeline` 和 `--poses`。** 这样会使用同一次运行生成的点云与位姿。
+**使用新生成的结果映射时，同时指定 `--laser` 和 `--poses`。** 这样会使用同一次运行生成的点云与位姿。
 
 ```powershell
-python defect_mapping/map_side_defects.py --camera right --pipeline outputs/pipeline --poses outputs/pipeline/poses/poses.json --output outputs/right_defects --overlays
+python defect_mapping/map_side_defects.py --camera right --laser outputs/pipeline/laser/laser.ply --poses outputs/pipeline/poses/poses.json --output outputs/right_defects --overlays
 ```
 
 ### 常用选项

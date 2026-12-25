@@ -1,10 +1,11 @@
 """Defect polygons in original image pixel coordinates."""
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from .file_io import read_json
 
 Point = tuple[int, int]
 FORMAT = "defect-regions-v1"
@@ -22,11 +23,15 @@ def valid_polygon(points):
     return sum(x * v - y * u for (x, y), (u, v) in zip(points, points[1:] + points[:1])) != 0
 
 
-def read_batch(path, camera):
-    records = json.loads(path.read_text(encoding="utf-8-sig"))
+def read_records(path):
+    records = read_json(path)
     if not isinstance(records, list):
         raise ValueError("标注文件应为按距离排列的记录列表。")
-    annotated = [record for record in records if record[camera]]
+    return records
+
+
+def read_batch(path, camera):
+    annotated = [record for record in read_records(path) if record[camera]]
     if not annotated:
         raise ValueError(f"标注文件中没有 {camera} 相机缺陷。")
     return annotated
@@ -51,7 +56,7 @@ def read_contour(defect, size):
 
 
 def read_annotation(path: Path):
-    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    data = read_json(path)
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("请选择本工具保存的标注文件。")
     width, height = data["imageWidth"], data["imageHeight"]

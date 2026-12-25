@@ -112,3 +112,31 @@ def read_front_poses(model: Path, name_pattern="front_*", camera_id=None):
     if not images:
         raise ValueError("No front images match the name pattern/camera ID")
     return sorted(images, key=lambda image: (natural_key(image.name), image.image_id)), source
+
+
+def load_camera(model, image_name, image_size):
+    poses, _ = read_front_poses(model, name_pattern="*")
+    matches = [pose for pose in poses if Path(pose.name).name == image_name]
+    if len(matches) != 1:
+        raise ValueError(f"模型中找不到唯一对应的相机位姿：{image_name}")
+    pose = matches[0]
+    return pose, *load_front_intrinsics(model, pose.camera_id, image_size)
+
+
+def load_front_intrinsics(model, target_id, image_size):
+    with (model / "cameras.bin").open("rb") as stream:
+        count, = struct.unpack("<Q", read_exact(stream, 8))
+        for _ in range(count):
+            camera_id, kind, width, height = struct.unpack("<iiQQ", read_exact(stream, 24))
+            if kind == 1:  # COLMAP PINHOLE
+                fx, fy, cx, cy = struct.unpack("<4d", read_exact(stream, 32))
+            elif kind == 0:  # SIMPLE_PINHOLE
+                fx, cx, cy = struct.unpack("<3d", read_exact(stream, 24))
+                fy = fx
+            else:
+                raise ValueError("请使用去畸变的 PINHOLE 或 SIMPLE_PINHOLE 相机模型。")
+            if camera_id == target_id:
+                if (width, height) != image_size:
+                    raise ValueError(f"标注尺寸 {image_size} 与模型尺寸 {(width, height)} 不一致。")
+                return np.array([fx, fy]), np.array([cx, cy])
+    raise ValueError(f"缺少相机 {target_id} 的内参。")
