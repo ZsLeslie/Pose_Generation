@@ -17,24 +17,18 @@ def add_side_args(parser):
     parser.add_argument("--camera", choices=("left", "right"), default="left")
     parser.add_argument("--images", type=Path, help="Image directory for the selected camera")
     parser.add_argument("--poses", type=Path, help="Metric rig poses JSON")
-    calibration = parser.add_mutually_exclusive_group()
-    calibration.add_argument("--intrinsics", type=Path, help="Selected camera's OpenCV calibration YAML")
-    calibration.add_argument("--left-intrinsics", type=Path)
-    calibration.add_argument("--right-intrinsics", type=Path)
+    parser.add_argument("--intrinsics", type=Path, help="Selected camera's OpenCV calibration YAML")
 
 
-def resolve_side_paths(parser, args):
+def resolve_side_paths(args):
     side, root = args.camera, args.data_root
-    if (side == "right" and args.left_intrinsics) or (side == "left" and args.right_intrinsics):
-        parser.error("相机内参与 --camera 指定的相机不一致。")
     args.images = args.images or image_dir(root, side)
     args.poses = args.poses or (left_poses(root) if side == "left" else root / "json/right/poses.json")
-    args.intrinsics = (args.intrinsics or args.left_intrinsics or args.right_intrinsics
-                       or root / f"extrinsics/{side}_camera_intrinsic.yaml")
+    args.intrinsics = args.intrinsics or root / f"extrinsics/{side}_camera_intrinsic.yaml"
 
 
-def parse_dataset_args(parser, argv, default_root=None):
-    parser.add_argument("--data-root", type=Path, default=default_root or Path.cwd(),
+def parse_dataset_args(parser, argv):
+    parser.add_argument("--data-root", type=Path, default=Path.cwd(),
                         help="Dataset directory used for default paths")
     parser.add_argument("--laser", type=Path, help="Override the ASCII XYZ/RGB PLY")
     parser.add_argument("--output", type=Path, help="New output directory")

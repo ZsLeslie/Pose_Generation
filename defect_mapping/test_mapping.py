@@ -126,7 +126,7 @@ class MappingTests(unittest.TestCase):
             ("undistorted", "right", 4, []),
         ]:
             with self.subTest(mode=mode):
-                report = self.invoke("project_front_defects.py", mode, "--source-camera", source,
+                report = self.invoke("project_front_defects.py", mode, "--camera", source,
                                      "--depth-dir", str(self.data / "depth"), *extra)
                 self.assertEqual(report["camera"], "front")
                 self.assertEqual(report["source_camera"], source)

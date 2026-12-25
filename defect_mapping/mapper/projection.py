@@ -109,7 +109,7 @@ def parse_args(argv=None):
                         help="Batch JSON. By default use *.defects.json, then json/defect_infos_by_distance.json")
     parser.add_argument("--output", type=Path, required=True, help="New output directory")
     args = parser.parse_args(argv)
-    resolve_side_paths(parser, args)
+    resolve_side_paths(args)
     return args
 
 

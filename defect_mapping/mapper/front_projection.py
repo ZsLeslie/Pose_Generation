@@ -142,7 +142,7 @@ def run(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--camera", "--source-camera", choices=("left", "right"), default="left",
+    parser.add_argument("--camera", choices=("left", "right"), default="left",
                         help="Source of the world-space defect PLY. Target camera is always front.")
     parser.add_argument("--annotations", type=Path, help="Batch JSON with front_image_name and front contours")
     parser.add_argument("--images", type=Path, help="Front image directory (default: images_undistorted)")

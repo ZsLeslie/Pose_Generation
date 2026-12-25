@@ -32,14 +32,12 @@ python defect_mapping/map_side_defects.py --camera right --laser outputs/456/pip
 | `--images` | 所选相机的图像目录 | `<camera>_images/` |
 | `--poses` | 所选相机的米制位姿文件 | `json/<camera>/poses.json` |
 | `--intrinsics` | 所选相机的内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
-| `--left-intrinsics` | 指定左相机内参，仅限左图 | 未指定 |
-| `--right-intrinsics` | 指定右相机内参，仅限右图 | 未指定 |
 | `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<data-root>/pipeline/laser/laser.ply` |
 | `--output` | 保存结果的新目录 | `<data-root>/<camera>_defects/` |
 | `--overlays` | 保存带轮廓和命中点的预览图，无需传值 | 关闭 |
 | `-h`、`--help` | 显示命令帮助并退出 | — |
 
-三个内参选项只能选一个。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
+程序根据 `--camera` 自动选择内参。使用自定义标定文件时，请用 `--intrinsics` 指定该相机的 YAML 文件。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
 
 点云与位姿必须共用米制世界坐标系。左右图应已去畸变并保留采集时的镜像方向。程序会将投影坐标水平翻转一次，每个像素保留相机前方深度最小的激光点。
 

@@ -88,21 +88,21 @@ def run(args):
           f"{count}/{len(points)} unique laser points. Output: {args.output}")
 
 
-def parse_args(argv=None, *, default_root=None):
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_side_args(parser)
     parser.add_argument("--annotations", type=Path, help="Batch JSON with per-camera contour lists")
     parser.add_argument("--overlays", action="store_true", help="Draw contours and matching pixels on images")
-    args = parse_dataset_args(parser, argv, default_root)
-    resolve_side_paths(parser, args)
+    args = parse_dataset_args(parser, argv)
+    resolve_side_paths(args)
     args.annotations = args.annotations or args.data_root / "json/defect_infos_by_distance.json"
     args.laser = args.laser or args.data_root / "pipeline/laser/laser.ply"
     args.output = args.output or args.data_root / f"{args.camera}_defects"
     return args
 
 
-def main(**defaults):
+def main():
     try:
-        run(parse_args(**defaults))
+        run(parse_args())
     except (OSError, ValueError, TypeError, KeyError, cv2.error) as error:
         raise SystemExit(f"ERROR: {error}") from error

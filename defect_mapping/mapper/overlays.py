@@ -21,11 +21,9 @@ def contour_hits(defects, size, pixels, *, rectify=None):
         yield region, contour, inside, cv2.countNonZero(mask)
 
 
-def draw_contour(image, contour, *, border=False):
+def draw_contour(image, contour):
     draw = ImageDraw.Draw(image)
     points = np.asarray(contour).ravel().tolist()
-    if border:
-        draw.polygon(points, outline="black", width=6)
     draw.polygon(points, outline="#00ff99", width=4)
 
 

@@ -32,14 +32,12 @@ python map_side_defects.py --camera left  --data-root .. --laser ../outputs/456/
 | `--images` | 所选相机的图像目录 | `<camera>_images/` |
 | `--poses` | 所选相机的米制位姿文件 | `json/<camera>/poses.json` |
 | `--intrinsics` | 所选相机的内参 YAML | `extrinsics/<camera>_camera_intrinsic.yaml` |
-| `--left-intrinsics` | 指定左相机内参，仅限左图 | 未指定 |
-| `--right-intrinsics` | 指定右相机内参，仅限右图 | 未指定 |
 | `--laser` | 指定 ASCII XYZ/RGB 点云文件 | `<data-root>/pipeline/laser/laser.ply` |
 | `--output` | 保存结果的新目录 | `<data-root>/<camera>_defects/` |
 | `--overlays` | 保存带轮廓和命中点的预览图，无需传值 | 关闭 |
 | `-h`、`--help` | 显示命令帮助并退出 | — |
 
-三个内参选项只能选一个。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
+程序根据 `--camera` 自动选择内参。使用自定义标定文件时，请用 `--intrinsics` 指定该相机的 YAML 文件。左图默认目录或位姿文件缺失时，程序分别回退到 `images/` 和 `json/poses.json`。使用其他点云时，请通过 `--laser` 和 `--poses` 指定同一米制世界坐标系下的点云和位姿。
 
 批量标注为 JSON 数组。每条记录包含 `distance` 和所选相机的图像名、缺陷列表，例如 `right_image_name` 和 `right`。每个缺陷包含 `uuid`、`fault_type`、`score`、`size.contour`。轮廓用原图整数像素 `[x, y]` 表示，空缺陷列表会跳过。
 
@@ -59,7 +57,7 @@ python project_defects.py results/left/defect_laser.ply --camera left --data-roo
 | `--camera` | 目标相机，`left`（默认）或 `right` |
 | `--annotations` | 指定批量标注 JSON。省略时优先读取图像目录下所选相机的非空 `*.defects.json`，没有对应手动标注时读取 `<data-root>/json/defect_infos_by_distance.json` |
 | `--data-root`、`--images`、`--poses` | 与批量映射使用相同的路径规则 |
-| `--intrinsics`、`--left-intrinsics`、`--right-intrinsics` | 可选其一，内参要与目标相机一致 |
+| `--intrinsics` | 默认使用 `<data-root>/extrinsics/<camera>_camera_intrinsic.yaml`，可指定目标相机的其他内参文件 |
 
 每张 PNG 显示绿色标注轮廓和画面内的全部红色投影点。验证保留同一像素上的不同深度及轮廓外的点，使用亚像素坐标判断点是否在多边形内。计数可能与批量映射不同。
 
@@ -81,7 +79,7 @@ python project_front_defects.py --data-root .. --images D:/Data/CarData/task_456
 
 | 参数 | 用途与默认值 |
 |---|---|
-| `--camera`、`--source-camera` | 缺陷点云来源，`left`（默认）或 `right`，目标为前相机 |
+| `--camera` | 缺陷点云来源，`left`（默认）或 `right`，目标为前相机 |
 | `--data-root` | 默认当前工作目录。显式传入的相对路径从当前工作目录解析 |
 | `--laser` | 默认 `<base>/<camera>_defects/defect_laser.ply`，缺失时查找 `<base>/defects/<camera>/defect_laser.ply` |
 | `--model` | 默认 `<base>/pipeline/sparse_metric`，需提供 `cameras.bin` 和 `images.bin` 或 `images.txt`，支持 PINHOLE 与 SIMPLE_PINHOLE |
