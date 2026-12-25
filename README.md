@@ -1,321 +1,97 @@
-# 三相机位姿生成流程
+# 相机位姿生成、激光点云拼接与缺陷映射
 
-## 手动标注缺陷
+- **已有点云和位姿**，可直接[映射缺陷](#映射缺陷)。只需映射功能时，可单独复制 [defect_mapping](defect_mapping/README.md)。
+- **只有 COLMAP 模型和原始扫描**，先[生成米制点云和位姿](#生成米制点云和位姿)。
 
-Windows 下双击 `start_annotation.cmd`，也可在装有 Tk 和 Pillow 的 Python 环境运行 `python annotate.py`。
-
-1. 点击“打开图片 / 标注”，选择前相机或左右侧相机原图。后续使用深度图定位时，建议选用重建时使用的去畸变照片。
-2. 沿缺陷边缘逐点点击，按 Enter 或点击首点闭合。也可选择“矩形”拖出范围。输入缺陷名称后可继续标注下一个区域。
-3. 滚轮缩放，中键拖动平移。右键撤回一个顶点，Esc 取消绘制。选中右侧区域可拖动顶点、改名或删除。Ctrl+Z 撤销。
-4. 按 Ctrl+S 同时保存标注数据和带轮廓、编号、名称的原分辨率预览图。例如 `front_1785227794915.jpg.defects.json` 和 `front_1785227794915.jpg.defects.annotated.png` 默认保存到原图目录。打开原图可自动加载同名标注。使用“另存为”时，预览图随 JSON 一起保存到指定目录，可直接打开另存的 JSON 继续编辑。
-
-JSON 中 `imagePath` 指向原图，`imageWidth` 和 `imageHeight` 记录原图尺寸。每个 `shapes` 元素包含缺陷名称 `label` 和按边界顺序排列的 `points`。每个顶点为原图像素坐标 `[x, y]`，左上角为 `[0, 0]`，向右、向下为正。矩形也存为四个顶点，首尾自动相连。
-
-使用 `extrinsics/rig_extrinsics.yaml` 中的刚体外参，将 `colmap/sparse` 中每一帧前相机位姿转换为左、中、右相机位姿。中相机记为 `mid`，与 YAML 一致。
-
-## 批量将左图缺陷映射到激光点云
-
-在项目根目录运行以下命令。使用已安装 `requirements.txt` 依赖的 Python 环境，例如本机的 `lidar` 环境。
-
-```powershell
-conda run -n lidar python map_left_defects.py --overlays
-```
-
-程序只处理 `json/defect_infos_by_distance.json` 中 `left` 非空的记录。它按 `left_image_name` 打开 `images/` 下的原图，按时间戳匹配 `json/poses.json` 中 50 毫秒内唯一最近的帧，使用 `poses.left.camera_from_world` 和 `extrinsics/left_camera_intrinsic.yaml` 投影。默认点云为 `outputs/456/pipeline/laser/laser.ply`。可通过 `--annotations`、`--images`、`--poses`、`--left-intrinsics`、`--laser` 分别指定上述输入。点云须与位姿共用米制世界坐标系。
-
-沿用下文的侧相机去畸变和镜像约定，程序把投影坐标取整到最近像素，同一像素只保留相机坐标系中正 Z 最小的点。每个 `left[].size.contour` 在原图尺寸内独立填充，包含轮廓边界。激光点云较稀疏，没有激光采样的像素不会补点，同像素深度筛选也无法消除所有遮挡。位姿文件中标记的近似外参可能引入定位偏差。
-
-默认输出到 `outputs/456/left_defects/`。再次运行时用 `--output outputs/456/left_defects_02` 指定新目录。
-
-- `laser_marked.ply` 保留输入点云顺序，将命中点标红。`defect_laser.ply` 仅包含命中点，按输入顶点索引去重并排序。全部未命中时不写 PLY。
-- `mapping.json` 中的 `frames[].regions[]` 保留每个缺陷的 `uuid`、`fault_type`、`score`、掩膜像素数及命中点数。`pixels_xy[i]` 是原图左上角起算的 `[x, y]`，对应 `laser_vertex_indices_zero_based[i]` 指定的输入 PLY 顶点，索引从 0 开始。跨帧或重叠区域的对应关系分别记录，未命中的区域保留空列表。
-- 加上 `--overlays` 后，`overlays/` 会保存原分辨率左图预览，绿色为缺陷轮廓，红点为命中像素。
-
-## 将单张图像的手动标注映射到激光点云
-
-在项目根目录执行以下命令。程序根据标注 JSON 的 `imagePath` 文件名自动选择相机，运行时无需加载原图。
-
-```powershell
-python map_defects.py front_1785227724090.jpg.defects.json --output outputs/456/defects/run_02
-python map_defects.py left_1785227760700.json --output outputs/456/defects/left_1785227760700
-python map_defects.py right_images/right_1785227493506.jpg.defects.json
-```
-
-默认在 `outputs/456/pipeline` 下先查找 `laser_corrected/laser.ply`，找不到时使用 `laser/laser.ply`。可通过 `--pipeline` 和 `--laser` 指定其他目录或点云。输入应为同一世界坐标系下的米制位姿与本项目导出的 ASCII 激光点云。
-
-**左右侧相机直接投影**。请在已去畸变、保留采集时镜像方向的图像上标注。`src/side_camera.py` 按时间戳匹配 50 毫秒内唯一最近的前相机帧，再读取该帧对应侧的 `camera_from_world`。左右相机标定时均做过水平翻转，因此程序在针孔投影后用 `x = 图像宽度 - 1 - x` 将投影点换回标注坐标。投影时忽略 YAML 中的畸变系数。如果去畸变时使用了新内参、裁剪或缩放，请在 YAML 中提供相应的 `camera_matrix` 和图像尺寸。
-
-| 原图 | 位姿文件及参数 | 内参文件及参数 |
-| --- | --- | --- |
-| `images/left_*.jpg` | `json/poses.json` (`--poses`) | `extrinsics/left_camera_intrinsic.yaml` (`--left-intrinsics`) |
-| `right_images/right_*.jpg` | `json/right/poses.json` (`--right-poses`) | `extrinsics/right_camera_intrinsic.yaml` (`--right-intrinsics`) |
-
-投影落入多边形的激光点都会标红，可能包含被遮挡的点。此模式无需深度图，跳过深度筛选和 `defect_depth.ply` 导出。
-
-**前相机深度筛选**。程序从 `sparse_metric` 读取相机参数，按照片名匹配 `depth/` 下的 16 位深度图，可用 `--depth-dir` 修改路径。原图和深度图应有相同视野，程序按宽高比例换算坐标。
-
-程序将深度值除以 `--depth-scale`（默认 1000），丢弃零值和孤立的深度异常点。激光点投回原图后，需落在标注多边形内，且沿相机前方的深度与对应像素相差不超过 `--tolerance`（默认 0.10 米）。这个参数控制筛选范围，不能用作定位精度。
-
-每次运行使用新目录。省略 `--output` 时默认写到 `outputs/456/defects/<图像名>/`。用 CloudCompare 打开 `laser_marked.ply` 查看完整点云中的红点，或打开 `defect_laser.ply` 单独查看命中的激光点。`defect_depth.ply` 为深度图还原的蓝色区域。`mapping.json` 记录各个标注的点数、深度差以及激光点在输入 PLY 中从 0 开始的序号。没有匹配时只输出报告和可用的深度点。
-
-## 将缺陷点云投影到已标注的左图
-
-```powershell
-python project_defects.py outputs/456/front_1785227720580/defect_laser.ply --output outputs/456/left_projection
-```
-
-程序读取 `images/*.defects.json`，按 `imagePath` 选择已有多边形标注的 `left_*` 原图。每张左图按自己的时间戳匹配 `json/poses.json` 中的左相机位姿。点云应与位姿共用米制世界坐标系，图像应符合上文侧相机的去畸变和镜像约定。可用 `--images`、`--poses` 和 `--left-intrinsics` 修改输入路径。
-
-请指定尚不存在的输出目录。每张 PNG 用绿色勾勒标注，用红点显示画面内的投影，包括多边形外的点。`projection.json` 记录匹配帧、时间差、画面内点数、标注内去重点数及各投影点的像素坐标和输入 PLY 序号（从 0 开始）。程序不判断遮挡，标注内点数占画面内点数的比例不能直接衡量标定精度。
-
-## 主程序
-
-推荐入口为项目根目录的 `main.py`，按以下顺序调用项目模块：
-
-1. 通过 `transformZ.align_model()`，根据距离文件恢复整个 sparse 模型的米制尺度，并以参考前相机的光学坐标系定义新世界坐标系。
-2. 从米制模型读取前相机位姿，拼接 `scan/scan.json` 的雷达点云，默认使用 COLMAP 稀疏点联合优化雷达外参和测距偏置。
-3. 调用 `generate_poses()` 计算左、中、右相机位姿，输出四相机的 JSON 和 CSV。
-
-需要 Python 3.10+、`requirements.txt` 中的依赖，以及运行环境中的 COLMAP 命令行程序。导入项目模块不会执行 COLMAP；只有调用主流程或独立对齐程序时才检查该程序是否可用。
+以下命令在项目根目录运行，使用 Python 3.10 或以上版本。
 
 ```powershell
 python -m pip install -r requirements.txt
-python main.py --input colmap/sparse --distance distance.xlsx --extrinsics extrinsics/rig_extrinsics.yaml --output outputs/pipeline
 ```
 
-默认模型目录为 `colmap/sparse`。如果该目录下没有 `images.bin` 或 `images.txt`，程序会查找 `colmap/sparse/0` 中的模型。默认读取 `scan/scan.json`，可用 `--scan` 更换扫描文件。使用 `--no-sparse-alignment` 可保留固定外参拼接，使用 `--skip-laser` 可跳过整个雷达阶段。
+## 映射缺陷
 
-COLMAP 未加入 PATH 时，通过 `--colmap-bin "C:\path\to\colmap.exe"` 指定程序路径。可以通过 `--reference-image front_1785227493507.jpg` 指定参考帧；不指定时，选择按图像名自然排序的第一个已注册前相机。参考帧必须属于 `--front-name-pattern` 和 `--front-camera-id` 筛选后的前相机集合。
+### 左右相机批量映射
 
-参考帧相机中心变为 `(0, 0, 0)`，相机到世界、世界到相机变换均为单位矩阵；新世界轴为该帧光学 X 向右、Y 向下、Z 向前。这里的 Z 轴是参考相机光轴，不代表重力方向。世界坐标变换为 `X_new = s * (R_ref @ X_old + t_ref)`，同时作用于模型位姿和三维点。
-
-**尺度只恢复一次。** 第一步已经将模型变为米制，雷达拼接直接使用该模型的位姿；三相机计算固定使用 `meters_per_colmap_unit=1.0`。原始尺度因子 `s` 单独保存在报告中，不会再次应用于雷达量程、雷达安装偏移或三相机基线。
-
-默认输出结构：
-
-```text
-outputs/pipeline/
-  sparse_metric/             # 已恢复尺度并对齐的完整 COLMAP 模型
-    transform_sim3.txt       # COLMAP 使用的八项 Sim3 参数
-    T_new_from_old.txt        # 新旧世界坐标之间的 4x4 相似变换矩阵
-    scale_report.json        # 尺度拟合及模型变换验证报告
-  laser/
-    laser.ply                # 拼接的雷达点云，与 sparse_metric 共用米制世界坐标系
-    laser_poses.json         # 实际使用的扫描记录、插值锚点及雷达双向位姿
-    laser_report.json        # 匹配、过滤、点数、外参与坐标范围报告
-  poses/
-    poses.json               # 四相机位姿，含参考坐标系、单位、标定与对齐元数据
-    poses.csv                # 每帧 front/left/mid/right 各一行，length_unit=m
-  pipeline_report.json       # 完整流程的输入、输出、参考帧、尺度和统计信息
-```
-
-重复运行时，显式传入 `--overwrite` 才会替换已有主流程结果。输入 sparse 模型、距离文件、扫描文件和外参文件必须放在输出目录之外。完整模型在临时目录完成转换和验证后才发布到 `sparse_metric`。
-
-尺度拟合延用原程序的累计相机路径弦长最小二乘方法；输入位姿的离群点、采样稀疏和距离数据误差都会影响拟合。原始 sparse 保留全部选中帧；雷达阶段单独检测并排除插值锚点中的离群位姿。四相机导出默认保留全部选中帧，可通过 `--sync-pose-outlier-filter` 同步剔除雷达检测到的异常相机帧。可检查 `scale_report.json` 的拟合误差和 `laser_report.json` 的排除记录。
-
-COLMAP 的相似变换文件采用 `scale qw qx qy qz tx ty tz` 八项格式，见 [COLMAP Sim3 文件实现](https://github.com/colmap/colmap/blob/main/src/colmap/geometry/sim3.cc)。
-
-## 代码结构
-
-```text
-main.py                  # 参数解析与主程序入口
-src/
-  pipeline.py            # 配置、返回结果与三阶段流程编排
-  transformZ.py          # 尺度估计、参考相机对齐、COLMAP 调用与结果验证
-  distance_io.py         # TXT 距离读取及 Excel 到 TXT 的转换
-  colmap_io.py           # COLMAP BIN/TXT 位姿读取、前相机筛选和排序
-  geometry.py            # 四元数、旋转矩阵、相机中心及位姿求逆
-  laser_ply.py           # 雷达扫描读取、位姿匹配、SLERP 插值与点云拼接
-  pointcloud.py          # 体素/SOR/ROR 过滤及彩色 PLY 导出
-  generate_poses.py      # 机间外参读取、位姿计算与 JSON/CSV 导出
-  visualize_poses.py     # 轨迹图与统计导出
-```
-
-Python 调用接口：
-
-```python
-from pathlib import Path
-from src.pipeline import PipelineConfig, run_pipeline
-
-result = run_pipeline(PipelineConfig(
-    input_model=Path("colmap/sparse"),
-    distance_file=Path("distance.xlsx"),
-    extrinsics_file=Path("extrinsics/rig_extrinsics.yaml"),
-    output_dir=Path("outputs/pipeline"),
-    reference_image="front_1785227493507.jpg",
-    colmap_bin="colmap",
-))
-print(result.poses_csv)
-```
-
-## 雷达点云拼接
-
-项目内的 `src/laser_ply.py` 根据提供的同名脚本集成，保留里程插值、旋转 SLERP、MAD 位姿异常检测、强度灰度颜色和激光极坐标转换。读取模型使用项目已有的 BIN/TXT 解析器；不需要安装 `pycolmap` 或 `pandas`，新增依赖为 `scipy`。
-
-`main.py` 和 `src/laser_ply.py` 默认启用 `--sparse-alignment`。初始拼接后、滤波前，程序从米制模型的 `points3D.bin` 或 `points3D.txt` 读取稀疏点，按点到平面的距离联合优化雷达外参和统一测距偏置。相机位姿和模型尺度保持不变。优化结果仍写入原定的 `laser.ply` 和 `laser_poses.json`，`laser_report.json` 中的 `sparse_alignment` 记录修正参数及优化前后的距离统计。
-
-缺少稀疏点或有效约束不足时，程序会报错。两个命令均可添加 `--no-sparse-alignment` 关闭优化。Python 接口对应 `PipelineConfig(sparse_alignment=False)` 和 `LaserConfig(..., sparse_alignment=False)`。
-
-扫描文件采用 JSON Lines：每行一个包含 `timestamp`、`distance`、`angle_min`、`angle_increment`、`ranges` 等字段的扫描记录；`intensities` 可选。距离与量程单位均为米，角度单位为弧度。空值、非有限量程及超出配置范围或雷达自身量程限制的点会被过滤。
-
-图像与距离记录按 `name` 匹配，支持唯一的文件名匹配，不以 Excel 行号或 COLMAP 图像 ID 作为对应关系。Excel 有 `time` / `timestamp` 列时读取其时间；否则从 `front_1785227493507.jpg` 这类文件名中提取采集时间。支持秒、毫秒、微秒和纳秒 Unix 时间戳；相机与扫描时间必须使用同一时钟基准。
-
-默认使用相邻前相机时间窗口前后各 20 秒的扫描记录，在两帧累计里程范围内，按 0.01 米网格选择最近的扫描。相机中心按选中扫描的实际里程线性插值，旋转使用 SLERP。重复里程保留最后一次记录，同一条扫描最多拼接一次，不将相同测量重复复制到多个网格位置；不对相机里程范围外的扫描做外推。`--laser-distance-step 0` 可处理每个窗口内所有唯一里程的扫描。
-
-位姿异常检测沿用原脚本的 0.15 米位置残差下限、2° 旋转残差下限、6 倍 MAD 系数及最多 5 轮局部峰值剔除。默认仅从雷达插值中排除这些帧，报告会保存图像名和残差。`--keep-laser-pose-outliers` 可关闭该检测。该步骤不能消除已受离群位姿影响的尺度拟合误差。
-
-开启相机位姿同步过滤：
+以下命令使用项目现有的 `outputs/456/pipeline/laser/laser.ply` 和 `json/defect_infos_by_distance.json`。每次映射请指定尚不存在的输出目录。
 
 ```powershell
-python main.py --sync-pose-outlier-filter --overwrite
+python map_side_defects.py --camera left  --overlays --output outputs/456/left_defects_02
+python map_side_defects.py --camera right --overlays --output outputs/456/right_defects_02
 ```
 
-该开关默认为关闭。开启时，左中右相机位姿生成复用雷达阶段检测出的异常图像名，不重复检测；`poses.json` 和 `poses.csv` 同步移除这些图像对应的整组 `front/left/mid/right` 位姿，保持四相机帧集合一致，并更新导出帧数和位姿数量。原始和米制 sparse 模型、世界坐标系及尺度保持不变。没有检测到异常时保留所有帧。
+| 相机 | 图像目录 | 位姿 | 内参 |
+|---|---|---|---|
+| 左 | `left_images/` | `json/left/poses.json` | `extrinsics/left_camera_intrinsic.yaml` |
+| 右 | `right_images/` | `json/right/poses.json` | `extrinsics/right_camera_intrinsic.yaml` |
 
-这里只同步 `excluded_pose_outliers` 中的异常相机帧，不将 `unselected_scan_count` 对应的未选扫描当作异常位姿，也不额外同步因重复或回退里程跳过的相机记录。开启该参数时，需要执行雷达阶段并启用位姿异常检测，因此不能与 `--skip-laser` 或 `--keep-laser-pose-outliers` 同时使用。Python 接口对应 `PipelineConfig(sync_pose_outlier_filter=True)`。
+点云与位姿必须共用米制世界坐标系。左右图应已去畸变并保留采集时的镜像方向。程序会将投影坐标水平翻转一次，每个像素保留相机前方深度最小的激光点。
 
-导出元数据记录 `source_frame_count`、`excluded_frame_count`、`excluded_image_names`；`pipeline_report.json` 中的 `pose_outlier_filter` 记录开关状态和实际剔除结果。通用 `generate_poses()` 接口也支持 `exclude_image_names` 参数，用于按源图像名排除整组相机位姿。
+在 CloudCompare 中打开 `laser_marked.ply` 查看标红的缺陷，或打开 `defect_laser.ply` 单独查看命中点。`mapping.json` 记录各缺陷对应的像素和原始点云索引。`--overlays` 会在 `overlays/` 下生成带绿色轮廓和红色投影点的预览图。
 
-扫描按 `[r*sin(angle), 0, -r*cos(angle)]` 转为雷达局部坐标。默认安装外参根据 456 数据中验证的方向，将正扫描角映射到前相机左侧，并保留雷达在前相机坐标中的安装偏移 `[-36, 32.258, -442.5] mm`。如需指定安装外参，可使用 OpenCV YAML。下面的矩阵与当前默认值相同。
+### 手动标注与单图映射
 
-```yaml
-%YAML:1.0
----
-translation_unit: m
-H_front_from_laser: !!opencv-matrix
-   rows: 4
-   cols: 4
-   dt: d
-   data: [ -1., 0., 0., -0.036,
-           0., 0., -1., 0.032258,
-           0., -1., 0., -0.4425,
-           0., 0., 0., 1. ]
-```
-
-通过 `--laser-extrinsics extrinsics/laser_extrinsics.yaml` 指定。矩阵定义为 `X_front = H_front_from_laser @ X_laser`，平移单位为米，前相机坐标必须与本次 `--front-frame work/capture` 使用的光学坐标一致。外参来源和矩阵会写入拼接报告。
-
-已有米制模型时可以独立执行雷达阶段，不调用 COLMAP：
+运行 `python annotate.py` 或双击 `start_annotation.cmd`。打开图像后沿缺陷边缘点击，按 Enter 闭合，按 Ctrl+S 保存标注和预览。以下命令使用一张已有标注的左图。
 
 ```powershell
-python src/laser_ply.py --model outputs/pipeline/sparse_metric --distance distance.xlsx --scan scan/scan.json --output outputs/pipeline/laser
+python map_defects.py left_images/left_1785227760700.jpg.defects.json --output outputs/single
 ```
 
-独立接口为 `stitch_laser_scans(LaserConfig(...))`，调用者应传入已经米制对齐的模型。体素、SOR、ROR 过滤与原脚本的实际执行逻辑一致，默认关闭；可通过 `LaserConfig` 的 `voxel_size_m`、`sor_neighbors`、`ror_radius_m` 等参数开启。输出是强度灰度 RGB 的 ASCII PLY，不包含彩色图像投影，也不对单次扫描内各激光束的采样时间做运动补偿。
+单图脚本根据图像文件名选择相机。前图需要米制 COLMAP 模型和对应深度图。输入格式、深度参数和自检方法见[独立映射工具说明](defect_mapping/README.md)。
 
-## 独立运行位姿生成
-
-需要 Python 3.10 或以上版本：
+如需把生成的缺陷点云投回所有手动标注的左图，运行以下命令。它读取 `left_images/*.defects.json`，输出叠加图和 `projection.json`。
 
 ```powershell
-python -m pip install -r requirements.txt
-python src/generate_poses.py
+python project_defects.py outputs/single/defect_laser.ply --images left_images --poses json/left/poses.json --output outputs/left_projection
 ```
 
-默认读取 `images.bin`，没有二进制文件时读取 `images.txt`；默认只选择文件名匹配 `front_*` 的已注册图像，并按图像名排序。输入、输出默认路径相对于项目目录，可从其他工作目录运行脚本。
+## 生成米制点云和位姿
 
-可指定路径及筛选条件：
+完整流程需要 COLMAP 命令行程序。若未加入 PATH，请用 `--colmap-bin` 指定可执行文件。
+
+| 默认输入 | 要求 |
+|---|---|
+| `colmap/sparse/` | 已注册的前相机图像和稀疏模型。默认目录下没有图像位姿文件时，程序会查找 `0/` 子目录 |
+| `distance.xlsx` | 按图像名匹配的累计里程，单位为米。也可用 `--distance` 指定每行格式为 `距离 图像名` 的 TXT |
+| `scan/scan.json` | 每行一条激光扫描记录，时间戳与相机使用同一时钟 |
+| `extrinsics/rig_extrinsics.yaml` | 前相机到左、中、右相机的刚体外参，平移单位为米 |
 
 ```powershell
-python src/generate_poses.py --model colmap/sparse --extrinsics extrinsics/rig_extrinsics.yaml --output outputs --front-camera-id 1
+python main.py --output outputs/pipeline
 ```
 
-如果前相机图像没有 `front_` 前缀，设置 `--front-name-pattern "*"`，并按需结合 `--front-camera-id` 筛选。`--model` 应指向直接包含 `images.bin` 或 `images.txt` 的目录，例如其他项目中的 `sparse/0`。
+程序以参考前相机的光心为原点，X 向右、Y 向下、Z 向前。默认使用按图像名自然排序的第一张已注册前图，可用 `--reference-image` 更换。已有结果时请换用新目录，确认要替换原结果时才使用 `--overwrite`。
 
-## 尺度与精度
+| 输出 | 内容 |
+|---|---|
+| `sparse_metric/` | 米制 COLMAP 模型和尺度拟合报告 `scale_report.json` |
+| `laser/` | 拼接点云 `laser.ply`、扫描位姿 `laser_poses.json` 和拼接报告 `laser_report.json` |
+| `poses/` | 前、左、中、右四相机的 `poses.json` 和 `poses.csv` |
+| `pipeline_report.json` | 输入路径、参考帧、尺度和各阶段统计 |
 
-直接对未定标模型独立运行 `generate_poses.py` 时，已知以米为单位的相机间外参不能单独确定绝对尺度。省略尺度参数会暂时假设 `1 COLMAP 单位 = 1 米`，在终端警告，并记录 `scale_status = assumed`。这些位置仅为暂定结果；旋转不受尺度参数影响。主程序 `main.py` 先完成定标，不会使用这个暂定模式。
-
-得到尺度后，重新运行。例如，测量场景中两点的真实距离为 `2 m`，在 COLMAP 重建中距离为 `5`，则 `s = 2 / 5 = 0.4 m/COLMAP 单位`：
+**使用新生成的结果映射时，同时指定 `--pipeline` 和 `--poses`。** 这样会使用同一次运行生成的点云与位姿。
 
 ```powershell
-python src/generate_poses.py --meters-per-colmap-unit 0.4
+python map_side_defects.py --camera right --pipeline outputs/pipeline --poses outputs/pipeline/poses/poses.json --output outputs/right_defects --overlays
 ```
 
-输出始终保留原 COLMAP 世界坐标系和单位，标定平移除以 `s` 后再参与计算，因此能够与原始点云对齐。若还需要米制世界坐标，将输出的平移、相机中心及对应点云坐标统一乘以 `s`。`scale_status = provided` 表示尺度由调用者提供，并不表示代码验证了定标准确性。
+### 常用选项
 
-上述说明适用于直接输入未定标模型的独立模式。对已经米制对齐的模型，可运行 `python src/generate_poses.py --model outputs/pipeline/sparse_metric --metric-model`，此时输出单位为米，并且不再次缩放模型。
+- 默认使用 COLMAP 稀疏点优化雷达外参和测距偏置。`--no-sparse-alignment` 使用固定外参，`--laser-extrinsics` 可指定含 `H_front_from_laser` 的米制 YAML。
+- `--skip-laser` 跳过雷达拼接，仅生成米制模型和相机位姿。
+- `--sync-pose-outlier-filter` 从四相机位姿中同步剔除雷达插值时排除的异常帧。需启用雷达拼接和异常检测。
 
-此外，当前 YAML 声明了 `extrinsics_approximate: 1`：前相机工作姿态由绕光心俯仰的假设得到，旋转轴和光心位移未经测量。结果会保留该精度说明。
+### 单独运行与可视化
 
-## 坐标系与计算公式
-
-采用 [COLMAP 官方位姿约定](https://colmap.github.io/format.html#images-txt)：四元数顺序为 `(qw, qx, qy, qz)`，位姿为世界到相机的变换；相机光学坐标轴为 X 向右、Y 向下、Z 向前。所有矩阵对列向量左乘。
-
-令前相机的 COLMAP 位姿为 `H_front_from_world = [R_f, t_f]`，YAML 外参为 `H_camera_from_front = [R_cf, t_cf_m]`，尺度为 `s`：
-
-```text
-R_camera_from_world = R_cf @ R_f
-t_camera_from_world = R_cf @ t_f + t_cf_m / s
-H_world_from_camera = inverse(H_camera_from_world)
-camera_center_world = -R_camera_from_world.T @ t_camera_from_world
-```
-
-当前 YAML 的 `H_left_from_front`、`H_mid_from_front`、`H_right_from_front` **已经包含**从 `front_capture` 到 `front_work` 的 90° 姿态转换，默认 `--front-frame work` 直接使用这三个矩阵，不能再重复加 90°。
-
-若 COLMAP 使用的是标定时朝向的 `front_capture` 图像，应明确指定：
+已有米制模型时，可按需单独拼接点云或导出位姿。`--metric-model` 仅适用于已经按米定标的模型。
 
 ```powershell
-python src/generate_poses.py --front-frame capture
+python src/laser_ply.py --model outputs/pipeline/sparse_metric --output outputs/laser
+python src/generate_poses.py --model outputs/pipeline/sparse_metric --metric-model --output outputs/poses
 ```
 
-此时相机间变换为 `H_camera_from_front_work @ H_front_work_from_front_capture`。该参数只选择 COLMAP 前相机位姿对应的光学坐标系，不会改动输入位姿或点云。
-
-## 输出
-
-- `outputs/poses.json`：每帧的源图像名称、源图像 ID、源相机 ID，以及 `front`、`left`、`mid`、`right` 的四元数、平移、相机中心、世界到相机和相机到世界的 4×4 矩阵；元数据记录尺度假设、前相机姿态选择及标定精度。
-- `outputs/poses.csv`：每帧前、左、中、右各一行。`qw...qz` 和 `tx...tz` 表示世界到相机变换，`cx...cz` 表示世界坐标中的相机中心；同时记录尺度和姿态选择。
-
-当前数据含 117 帧前相机位姿，因此计算 351 条左中右位姿，加上原始前相机位姿后 CSV 共 468 行数据。每组三相机位姿对应同一前相机曝光时刻，前提是刚性安装和图像同步；脚本不进行时间插值或侧相机图像匹配。输出是位姿文件，不包含侧相机内参或特征观测，不能作为完整的 COLMAP 稀疏模型直接导入。
-
-## 四相机轨迹可视化
-
-```powershell
-python src/generate_poses.py
-python src/visualize_poses.py
-```
-
-本机也可以直接使用现有环境：
-
-```powershell
-& 'D:\Software\miniconda\envs\lidar\python.exe' src/visualize_poses.py
-```
-
-可视化仅从 CSV 读取四相机位姿，不依赖 JSON、外参文件或 COLMAP 模型。旧版 CSV 只有左中右相机，需先运行新版 `generate_poses.py` 补齐前相机；若已有真实尺度，请保留生成时使用的 `--meters-per-colmap-unit` 参数。
-
-生成以下文件：
-
-- `outputs/camera_trajectories.html`：可离线打开的交互式三维图。拖动旋转、滚轮缩放、点击图例切换相机；帧滑块同步查看该帧四相机的位置和光轴 +Z 方向。空心圆表示起点，空心菱形表示终点。HTML 内嵌 Plotly，无需服务器或联网。
-- `outputs/camera_trajectories.png`：三维轨迹和 XY、XZ、YZ 三个平面投影。圆点为起点，X 为终点，箭头为初始光轴朝向。三维坐标轴保持真实长度比例；二维投影采用独立坐标轴比例，以便观察较小方向上的偏移。
-- `outputs/trajectory_summary.csv`：每个相机的帧数、相邻采样点累计路程、起终点直线距离及起终点坐标；长度单位为 COLMAP 单位。累计路程取决于采样密度及位姿噪声，不代表经过平滑或补帧的真实行驶里程。
-
-轨迹使用相机中心 `cx, cy, cz`，不能用世界到相机的平移 `tx, ty, tz` 直接绘制。相机朝向由世界到相机旋转的转置计算。帧按图像名称中的数字自然排序，不按无时序含义的 COLMAP 图像 ID 排序。图中 X、Y、Z 为原始 COLMAP 世界轴，并未假设某个轴对应重力方向。
-
-可指定输入、输出和光轴显示长度：
-
-```powershell
-python src/visualize_poses.py --csv outputs/poses.csv --output outputs --arrow-length 0.3 --dpi 200
-```
-
-可视化主流程的米制结果：
+使用主流程生成的 CSV 导出交互式轨迹图、静态图和路程统计。
 
 ```powershell
 python src/visualize_poses.py --csv outputs/pipeline/poses/poses.csv --output outputs/pipeline/plots
-```
-
-可视化程序读取 `length_unit` 标注坐标和路程单位；米制结果使用 `m`，旧版无该列的 CSV 仍按 COLMAP 单位显示。
-
-尺度尚未定标时，图标题会明确标出位置为暂定值，不将坐标直接标为米。绘图与交互导出采用 [Matplotlib](https://matplotlib.org/stable/) 和 [Plotly 的自包含 HTML 导出](https://plotly.com/python/interactive-html-export/)。
-
-## transformZ 距离文件输入
-
-`src/transformZ.py` 的 `--distance` 参数接受 TXT 或 Excel（`.xlsx`、`.xls`、`.xlsm`、`.excel`）。Excel 默认读取第一个工作表，支持当前 `distance.xlsx` 的 `name / distance / time` 列：按列名提取 `name` 和 `distance`，忽略 `time`。也支持无表头的“距离、图像名”或“图像名、距离”两列数据。距离单位为米。
-
-Excel 会先转换为同目录的同名 TXT，例如 `distance.xlsx` → `distance.txt`，每行格式为 `距离 图像名`，然后继续原有尺度计算。转换时校验缺失值、非有限数、负距离和重复图像名；公式单元格使用 Excel 保存的计算结果，需先在 Excel 中计算并保存。若已有 TXT 内容不同，会另存为 `distance.converted.txt` 等名称；内容相同则直接复用。
-
-例如，在原有运行命令中改为 `--distance distance.xlsx` 即可，不需要手动转换。Excel 读取依赖 `openpyxl`（现代 Excel 格式）或 `xlrd`（旧版 XLS），已加入 `requirements.txt`。
-
-## 验证
-
-```powershell
-python -m unittest discover -s tests -v
 ```
